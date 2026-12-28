@@ -5,31 +5,12 @@
 # 命名空间不存在时先执行 kubectl create namespace utils
 # 首次安装
 # kubectl create -f yaml/4_dataway-statefulset.yaml
-# 此清单面向新装。官网示例的 serviceName 为 dataway，本文件为 dataway-headless，旧实例不能直接原地切换。
+# 已部署的 StatefulSet 若使用其他 serviceName，需先规划迁移，不能直接修改该字段。
 # 更新前请保留原网关的 UUID、Token 和缓存卷，勿直接应用未填写的模板。
 # kubectl apply -f yaml/4_dataway-statefulset.yaml
 # 所有 DataWay 参数均在容器 env 中配置，修改后应用清单会触发滚动更新。
 # kubectl -n utils rollout status statefulset/dataway --timeout=12m
 # 验收时检查 /v1/ping、管理后台心跳，并在目标工作空间查到带唯一标记的测试日志。
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: dataway-headless
-  namespace: utils
-  labels:
-    app: sts-utils-dataway
-spec:
-  clusterIP: None
-  selector:
-    app: sts-utils-dataway
-  ports:
-    - name: http
-      port: 9528
-      targetPort: http
-    - name: metrics
-      port: 9090
-      targetPort: metrics
 ---
 apiVersion: v1
 kind: Service
@@ -45,9 +26,10 @@ spec:
   selector:
     app: sts-utils-dataway
   ports:
-    - name: http
+    - name: 9528tcp02
       port: 9528
-      targetPort: http
+      protocol: TCP
+      targetPort: 9528
       nodePort: 30928
 ---
 apiVersion: apps/v1
@@ -58,7 +40,7 @@ metadata:
   labels:
     app: sts-utils-dataway
 spec:
-  serviceName: dataway-headless
+  serviceName: dataway
   replicas: 2
   revisionHistoryLimit: 2
   updateStrategy:
