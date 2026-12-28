@@ -1,0 +1,125 @@
+# DataKit Operator · OpenTelemetry · https://docs.guance.com/datakit/operator-otel/
+# 同一集群只选一种注入配置和一种安装方式。不要批量应用两份 Operator 清单或与 Helm 重复安装。
+# 在业务 Pod 模板添加两个标签，例如 app: orders 和 admission.datakit/trace: otel-java。
+# 仅匹配显式选用此探针的 Pod。按实际运行时选择标签值，见 charts/datakit-operator/README.zh-CN.md。
+# DataKit 需启用 opentelemetry 采集器并提供可达的 datakit-service.datakit.svc.cluster.local:9529。
+# 已有其他注入规则的环境请先备份并合并 jsonconfig。服务名和命名空间须与 Webhook 证书匹配。
+# helm upgrade --install datakit-operator ./charts/datakit-operator -n datakit --create-namespace --reset-values -f charts/datakit-operator/values-opentelemetry.yaml
+image:
+  pullPolicy: IfNotPresent
+configmap:
+  jsonconfig: |-
+    {
+      "server_listen": "0.0.0.0:9543",
+      "log_level": "info",
+      "admission_inject_v2": {
+        "beacons": [],
+        "otels": [
+          {
+            "name": "otel-java",
+            "language": "java",
+            "namespace_selectors": [],
+            "label_selectors": [
+              "app,admission.datakit/trace=otel-java"
+            ],
+            "check_annotation": false,
+            "image": "ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-java:2.34.0-1",
+            "image_pull_policy": "IfNotPresent",
+            "envs": {
+              "POD_NAME": "{fieldRef:metadata.name}",
+              "POD_NAMESPACE": "{fieldRef:metadata.namespace}",
+              "NODE_NAME": "{fieldRef:spec.nodeName}",
+              "OTEL_SERVICE_NAME": "{fieldRef:metadata.labels['app']}",
+              "OTEL_RESOURCE_ATTRIBUTES": "pod_name=$(POD_NAME),pod_namespace=$(POD_NAMESPACE),host=$(NODE_NAME)",
+              "OTEL_TRACES_EXPORTER": "otlp",
+              "OTEL_LOGS_EXPORTER": "none",
+              "OTEL_METRICS_EXPORTER": "none",
+              "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+              "OTEL_EXPORTER_OTLP_ENDPOINT": "http://datakit-service.datakit.svc.cluster.local:9529/otel"
+            },
+            "resources": {
+              "requests": {
+                "cpu": "100m",
+                "memory": "64Mi"
+              },
+              "limits": {
+                "cpu": "500m",
+                "memory": "512Mi"
+              }
+            }
+          },
+          {
+            "name": "otel-python",
+            "language": "python",
+            "namespace_selectors": [],
+            "label_selectors": [
+              "app,admission.datakit/trace=otel-python"
+            ],
+            "check_annotation": false,
+            "image": "ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-python:0.66b2-5",
+            "image_pull_policy": "IfNotPresent",
+            "envs": {
+              "POD_NAME": "{fieldRef:metadata.name}",
+              "POD_NAMESPACE": "{fieldRef:metadata.namespace}",
+              "NODE_NAME": "{fieldRef:spec.nodeName}",
+              "OTEL_SERVICE_NAME": "{fieldRef:metadata.labels['app']}",
+              "OTEL_RESOURCE_ATTRIBUTES": "pod_name=$(POD_NAME),pod_namespace=$(POD_NAMESPACE),host=$(NODE_NAME)",
+              "OTEL_TRACES_EXPORTER": "otlp",
+              "OTEL_LOGS_EXPORTER": "none",
+              "OTEL_METRICS_EXPORTER": "none",
+              "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+              "OTEL_EXPORTER_OTLP_ENDPOINT": "http://datakit-service.datakit.svc.cluster.local:9529/otel"
+            },
+            "resources": {
+              "requests": {
+                "cpu": "100m",
+                "memory": "64Mi"
+              },
+              "limits": {
+                "cpu": "500m",
+                "memory": "512Mi"
+              }
+            }
+          },
+          {
+            "name": "otel-nodejs",
+            "language": "nodejs",
+            "namespace_selectors": [],
+            "label_selectors": [
+              "app,admission.datakit/trace=otel-nodejs"
+            ],
+            "check_annotation": false,
+            "image": "ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-nodejs:0.83.0-3",
+            "image_pull_policy": "IfNotPresent",
+            "envs": {
+              "POD_NAME": "{fieldRef:metadata.name}",
+              "POD_NAMESPACE": "{fieldRef:metadata.namespace}",
+              "NODE_NAME": "{fieldRef:spec.nodeName}",
+              "OTEL_SERVICE_NAME": "{fieldRef:metadata.labels['app']}",
+              "OTEL_RESOURCE_ATTRIBUTES": "pod_name=$(POD_NAME),pod_namespace=$(POD_NAMESPACE),host=$(NODE_NAME)",
+              "OTEL_TRACES_EXPORTER": "otlp",
+              "OTEL_LOGS_EXPORTER": "none",
+              "OTEL_METRICS_EXPORTER": "none",
+              "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+              "OTEL_EXPORTER_OTLP_ENDPOINT": "http://datakit-service.datakit.svc.cluster.local:9529/otel"
+            },
+            "resources": {
+              "requests": {
+                "cpu": "100m",
+                "memory": "64Mi"
+              },
+              "limits": {
+                "cpu": "500m",
+                "memory": "512Mi"
+              }
+            }
+          }
+        ],
+        "ddtraces": [],
+        "logfwds": [],
+        "flameshots": []
+      },
+      "admission_mutate": {
+        "loggings": []
+      }
+    }

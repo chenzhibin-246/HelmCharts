@@ -1,0 +1,10 @@
+apiVersion: v2
+appVersion: v1.10.4
+description: Chart for the DataKit Operator
+home: https://www.guance.com
+icon: https://static.guance.com/images/datakit/datakit-icon-white-bg.png
+keywords:
+- Observable
+name: datakit-operator
+type: application
+version: v1.10.4
