@@ -1,0 +1,8 @@
+# DataKit 2.22.0 · 轻量 DaemonSet · 链路仅启用 DDTrace
+# 仅用于 charts/datakit/。私有 DataWay 参数通过最后一份 -f 文件提供。
+dkconfig:
+  - name: ddtrace.conf
+    path: /usr/local/datakit/conf.d/ddtrace.conf
+    value: |-
+      [[inputs.ddtrace]]
+        endpoints = ["/v0.3/traces", "/v0.4/traces", "/v0.5/traces"]

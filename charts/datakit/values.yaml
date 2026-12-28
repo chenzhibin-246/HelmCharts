@@ -8,20 +8,18 @@ imagePullSecrets: []
 datakit:
   # 直接写入 DaemonSet 容器的 ENV_DATAWAY。仅在受保护的本地副本中填写真实 URL。
   dataway_url: "http://dataway.utils.svc.cluster.local:9528?token=CHANGE_ME_WORKSPACE_TOKEN"
-  default_enabled_inputs: "ddtrace,opentelemetry"
   cluster_name_k8s: "default"
   log_level: "info"
   # 保持与 Service 端口和 Operator 地址一致。
   http_listen: "0.0.0.0:9529"
-  otel_http:
-    enable: true
-    http_status_ok: 200
-    trace_api: /otel/v1/traces
-    metric_api: /otel/v1/metrics
-    logs_api: /otel/v1/logs
-  otel_grpc:
-    addr: "0.0.0.0:4317"
-    max_payload: 16777216
+
+# 单协议安装。使用协议专属 values 文件时，整个列表会被覆盖。
+dkconfig:
+  - name: ddtrace.conf
+    path: /usr/local/datakit/conf.d/ddtrace.conf
+    value: |-
+      [[inputs.ddtrace]]
+        endpoints = ["/v0.3/traces", "/v0.4/traces", "/v0.5/traces"]
 
 resources:
   requests:

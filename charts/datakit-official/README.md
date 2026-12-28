@@ -1,43 +1,47 @@
-# DataKit 官方清单与 Helm 参数
+# DataKit 官方部署方案与单协议配置
 
-这里的两份 values 配合[官方 Chart 2.21.0](../datakit-2.21.0.tgz) 使用。镜像固定为 `pubrepo.guance.com/datakit/datakit:2.22.0`，与两份原生 YAML 对齐。现有 [9 号清单](../../yaml/9_datakit-daemonset.yaml) 和[轻量 Chart](../datakit/README.md) 继续提供仅接收 DDTrace 和 OpenTelemetry 的方案。
+原生清单基于观测云 [DaemonSet](https://docs.guance.com/datakit/datakit-daemonset-deploy/#__tabbed_1_1) 和 [Deployment](https://docs.guance.com/datakit/datakit-daemonset-deploy/#__tabbed_1_2) 调整。这里的 values 仅配合[官方 Chart 2.21.0 原包](../datakit-2.21.0.tgz) 使用，镜像统一为 `pubrepo.guance.com/datakit/datakit:2.22.0`。仅需链路接收时可使用[轻量版 9、12 号](../datakit/README.md)。
 
-**每次只选一种安装方式。** 10 号和 9 号共用 `datakit` 命名空间下的 `DaemonSet/datakit` 和 `Service/datakit-service`，直接应用 10 号会改写 9 号。不要对整个 `yaml/` 目录执行批量安装，也不要将下列 values 传给 `charts/datakit/`。
+**一套接收端只选择一行、一个安装方式。** 原 10、11 号及对应的原路径 values 现在只接收 DDTrace 链路。不要批量应用 `yaml/`，也不要叠加两种协议的 values。
 
-| 方式 | 采集范围 | 接收服务（Service.命名空间） | 宿主机权限 |
-| --- | --- | --- | --- |
-| [10 号 DaemonSet](../../yaml/10_datakit-official-daemonset.yaml) | 每节点一个实例，官方 13 项加 DDTrace、OpenTelemetry | `datakit-service.datakit` | 特权、宿主机命名空间和目录、集群 RBAC |
-| [DaemonSet values](values-daemonset.yaml) | 同 10 号的 15 项 | `datakit-service.datakit` | 同样需要特权和集群 RBAC |
-| [11 号 Deployment](../../yaml/11_datakit-official-deployment.yaml) | 默认 1 副本，StatsD、OpenTelemetry、logfwd、dk、DDTrace | `dk-deploy.datakit-deployment` | 非特权，挂载节点缓存目录，未创建集群 RBAC |
-| [Deployment values](values-deployment.yaml) | 同 11 号的 5 项，默认 1 副本 | `datakit-service.datakit-deployment` | 原包常规模板仍有特权、宿主机命名空间和目录、集群 RBAC |
+| 控制器 | 链路协议 | 独立 YAML | 官方 Helm 参数 | 每份 ConfigMap |
+| --- | --- | --- | --- | --- |
+| DaemonSet | DDTrace | [10 号](../../yaml/10_datakit-official-daemonset.yaml) | [values-daemonset.yaml](values-daemonset.yaml) | 14 个文件 |
+| DaemonSet | OpenTelemetry | [13 号](../../yaml/13_datakit-official-opentelemetry-daemonset.yaml) | [values-daemonset-opentelemetry.yaml](values-daemonset-opentelemetry.yaml) | 14 个文件 |
+| Deployment | DDTrace | [11 号](../../yaml/11_datakit-official-deployment.yaml) | [values-deployment.yaml](values-deployment.yaml) | 4 个文件 |
+| Deployment | OpenTelemetry | [14 号](../../yaml/14_datakit-official-opentelemetry-deployment.yaml) | [values-deployment-opentelemetry.yaml](values-deployment-opentelemetry.yaml) | 4 个文件 |
 
-表中的 Helm 地址使用下方示例命名空间。两个 Helm 配置都沿用官方包的标准模板。该模板还会创建一个仅提供 9529 的同发布名 Service。需要非特权集中接收时可选 11 号。缓存位于节点本地，Pod 跨节点调度时不会随之迁移。
+## 采集器与挂载
 
-## 配置与接入
+每份清单都把全部已启用的采集器写入同一命名空间的 `ConfigMap/datakit-conf`。每个键对应一个 TOML 文件，用 `subPath` 挂到 `/usr/local/datakit/conf.d/<采集器名>.conf`。Helm 的 [dkconfig](https://docs.guance.com/datakit/datakit-helm/) 列表生成相应的 ConfigMap 和挂载。启用名单 `ENV_DEFAULT_ENABLED_INPUTS` 与文件逐项对应，已去除重复的模块级环境变量。
 
-- 在私有副本中完整替换 YAML 的 `ENV_DATAWAY` 或 values 的 `datakit.dataway_url`。示例指向 [4 号普通 DataWay](../../yaml/4_dataway-statefulset.yaml)，需填入业务工作空间写入 Token。两种方式都直接设置容器环境变量，不创建 DataWay Secret。能读取工作负载或 Helm 发布记录的人可能看到该值，请勿提交真实凭据。
-- [双协议 Operator](../datakit/examples/datakit-operator-dual.yaml) 当前使用 `datakit-service.datakit.svc.cluster.local`。选用 Deployment 时，按上表替换注入规则里的 `DD_AGENT_HOST`、`DD_JMXFETCH_STATSD_HOST` 和 `OTEL_EXPORTER_OTLP_ENDPOINT` 中的主机名，并按实际集群域名调整后缀。已有业务 Pod 要重新创建才能采用新的注入配置。
-- DDTrace 和 OTLP/HTTP 共用 TCP 9529。OTLP 基础地址为 `http://<服务域名>:9529/otel`，Trace 请求路径为 `/otel/v1/traces`。OTLP/gRPC 使用 TCP 4317，StatsD 使用 UDP 8125。两类清单都声明 TCP 9533，只有 Deployment 的默认列表启用 `logfwd`。
-- 开启宿主机网络的方案会占用节点端口。切换前检查端口冲突、宿主机目录和访问范围。Helm 和原生清单的资源归属、选择器与挂载细节有差异，不能直接叠加安装。
-- 原生清单保留官方 `datakit-conf` 示例，默认没有挂载到容器。新增采集器时，`ENV_DEFAULT_ENABLED_INPUTS` 或 `datakit.default_enabled_inputs` 要写完整列表。Deployment 的 `enabled_election` 使用空字符串，[选举开关](https://docs.guance.com/datakit/election/) 按环境变量是否非空判断。
+- 节点版保留 `statsd`、`dk`、`cpu`、`disk`、`diskio`、`mem`、`swap`、`system`、`hostobject`、`net`、`host_processes`、`container`、`kubernetesprometheus`，再加所选链路采集器。Kubernetes Prometheus 的 Pod、Service 注解和 Monitor 自动发现开关保留关闭状态，按需配置采集目标。
+- 集中版默认 1 副本，启用 `statsd`、`dk`、`logfwdserver` 和所选链路采集器。上游 Deployment 列表里的 `logfwd` 已按[接收端配置](https://docs.guance.com/integrations/logfwdserver/) 改用 `logfwdserver.conf`，监听 TCP 9533。选举开关用空字符串关闭，详见[选举配置](https://docs.guance.com/datakit/election/)。
+- 修改采集范围时同时调整启用列表、配置文件和挂载。Helm 需要提供完整的 `dkconfig` 列表。仅修改原生 ConfigMap 后，执行 `kubectl -n datakit rollout restart daemonset/datakit` 或 `kubectl -n datakit-deployment rollout restart deployment/datakit`，按实际工作负载二选一。[Kubernetes subPath 挂载说明](https://kubernetes.io/docs/concepts/configuration/configmap/)
+- `ENV_DATAWAY` 仍直接保留在容器环境变量。请在私有副本中替换普通 DataWay 的完整 URL 和工作空间写入 Token。Helm 使用 `datakit.dataway_url`，无需单独创建 DataWay Secret。请勿将真实凭据提交到仓库。
 
-## 在仓库根目录离线检查
+## 端口和权限差异
 
-以下命令只做 Helm 校验和模板渲染。使用仓库中的占位值即可。两组命令分别针对不同工作负载。
+| 安装方式 | 接收地址（Service.命名空间） | 权限与存储 |
+| --- | --- | --- |
+| 原生或 Helm DaemonSet | `datakit-service.datakit` | 特权、宿主机网络与目录、集群 RBAC |
+| 原生 Deployment | `dk-deploy.datakit-deployment` | 非特权，使用节点缓存目录，无额外集群 RBAC |
+| Helm Deployment | `datakit-service.datakit-deployment` | 官方常规模板仍使用特权、宿主机网络与目录、集群 RBAC |
+
+- DDTrace 使用 TCP 9529。OpenTelemetry 使用 HTTP 9529（基础路径 `/otel`）和 gRPC 4317。StatsD 使用 UDP 8125。官方 Chart 固定声明 4317 和 9533，实际由挂载的模块决定是否有接收器监听。原生清单只保留当前方案需要的端口。
+- 节点方案与轻量版共用工作负载及服务名称，直接应用将改变现有接收端。宿主机网络的方案还需检查端口冲突。Helm 和原生资源的归属与选择器有差异，不能叠加安装。
+- [7 号 Operator](../../yaml/7_datakit-operator-ddtrace-deployment.yaml) 对应 DDTrace，[8 号 Operator](../../yaml/8_datakit-operator-opentelemetry-deployment.yaml) 对应 OpenTelemetry。使用集中接收时按表中地址修改 `DD_AGENT_HOST`、`DD_JMXFETCH_STATSD_HOST` 或 `OTEL_EXPORTER_OTLP_ENDPOINT` 的主机名。先核对现有业务使用的探针，待新接收端就绪后再切换上游，重新创建需更新注入配置的业务 Pod。
+
+## 本地验证
+
+在仓库根目录选择上表的一份 values。Deployment 示例将发布名和命名空间都设为 `datakit-deployment`。以下命令只渲染模板。
 
 ```sh
 chart=charts/datakit-2.21.0.tgz
-ds=charts/datakit-official/values-daemonset.yaml
-deploy=charts/datakit-official/values-deployment.yaml
-
-helm lint --strict "$chart" -n datakit -f "$ds"
-helm template datakit "$chart" -n datakit -f "$ds"
-
-helm lint --strict "$chart" -n datakit-deployment -f "$deploy"
-helm template datakit-deployment "$chart" -n datakit-deployment -f "$deploy"
+values=charts/datakit-official/values-daemonset.yaml
+ns=datakit
+helm lint --strict "$chart" -n "$ns" -f "$values"
+helm template "$ns" "$chart" -n "$ns" -f "$values"
 ```
 
-## 对照来源
-
-- [观测云 DaemonSet](https://docs.guance.com/datakit/datakit-daemonset-deploy/#__tabbed_1_1) 和 [Deployment](https://docs.guance.com/datakit/datakit-daemonset-deploy/#__tabbed_1_2) 提供两种原生安装方式。仓库清单以 [datakit.yaml](https://static.guance.com/datakit-v2/datakit.yaml) 和 [datakit-deployment.yaml](https://static.guance.com/datakit-v2/datakit-deployment.yaml) 为基础，使用本仓库的 DataWay 占位地址和显式 OTLP 配置，10 号另外追加双协议采集器。
-- [观测云 Helm 文档](https://docs.guance.com/datakit/datakit-helm/) 与[官方仓库索引](https://pubrepo.guance.com/chartrepo/datakit/index.yaml) 对应的 2.21.0 原包 SHA-256 为 `b9b3b345c63fe026db1170b035a0dd54184c2ae4666333c13eb4d86ba4927523`。
+升级前先备份现有 values，在私有文件中恢复必要的自定义项和真实下游地址，移除旧的 `ENV_INPUT_OTEL_*` 及其他重复的模块环境变量。不要沿用旧双协议配置。官方原包 SHA-256 为 `b9b3b345c63fe026db1170b035a0dd54184c2ae4666333c13eb4d86ba4927523`，可与[官方索引](https://pubrepo.guance.com/chartrepo/datakit/index.yaml)核对。

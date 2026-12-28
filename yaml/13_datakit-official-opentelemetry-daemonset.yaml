@@ -1,0 +1,412 @@
+# DataKit 2.22.0 · 官方 DaemonSet · 链路仅启用 OpenTelemetry
+# https://static.guance.com/datakit-v2/datakit.yaml
+# 替换同名轻量版时将启用特权、宿主机目录、节点端口和集群读取权限。
+# 在私有副本中完整填写 ENV_DATAWAY，勿提交真实 Token。
+# 每个采集器对应一个只读 subPath 文件。单独更新 ConfigMap 后需滚动重建 Pod。
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: datakit
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: datakit
+rules:
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["clusterroles"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["nodes", "nodes/stats", "nodes/metrics", "namespaces", "pods", "pods/log", "events", "services", "endpoints", "persistentvolumes", "persistentvolumeclaims", "pods/exec"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["apps"]
+  resources: ["deployments", "daemonsets", "statefulsets", "replicasets"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["batch"]
+  resources: ["jobs", "cronjobs"]
+  verbs: [ "get", "list", "watch"]
+- apiGroups: ["monitoring.coreos.com"]
+  resources: ["podmonitors", "servicemonitors"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["logging.datakits.io"]
+  resources: ["clusterloggingconfigs"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["metrics.k8s.io"]
+  resources: ["pods", "nodes"]
+  verbs: ["get", "list"]
+- nonResourceURLs: ["/metrics"]
+  verbs: ["get"]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: datakit
+  namespace: datakit
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: datakit-service
+  namespace: datakit
+spec:
+  selector:
+    app: daemonset-datakit
+  ports:
+    - name: svc-http-port
+      protocol: TCP
+      port: 9529
+      targetPort: http-port
+    - name: svc-statsd-port
+      protocol: UDP
+      port: 8125
+      targetPort: statsd-port
+    - name: svc-otel-grpc-port
+      protocol: TCP
+      port: 4317
+      targetPort: otel-grpc-port
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: datakit
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: datakit
+subjects:
+- kind: ServiceAccount
+  name: datakit
+  namespace: datakit
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: datakit-conf
+  namespace: datakit
+data:
+  statsd.conf: |-
+    [[inputs.statsd]]
+      protocol = "udp"
+      service_address = ":8125"
+      delete_gauges = true
+      delete_counters = true
+      delete_sets = true
+      delete_timings = true
+      percentiles = [50.0, 90.0, 99.0, 99.9, 99.95, 100.0]
+      percentile_limit = 1000
+      metric_separator = "_"
+      parse_data_dog_tags = true
+      datadog_extensions = true
+      datadog_distributions = true
+  dk.conf: |-
+    [[inputs.dk]]
+      enabled = true
+      interval = "30s"
+      metric_types = []
+  cpu.conf: |-
+    [[inputs.cpu]]
+      interval = "10s"
+      percpu = false
+      enable_temperature = true
+      enable_load5s = true
+  disk.conf: |-
+    [[inputs.disk]]
+      interval = "10s"
+      only_physical_device = false
+      use_nsenter = false
+      ignore_fstypes = '^(tmpfs|autofs|binfmt_misc|devpts|fuse.lxcfs|overlay|proc|squashfs|sysfs)$'
+      ignore_mountpoints = '^(/usr/local/datakit/.*|/run/containerd/.*)$'
+  diskio.conf: |-
+    [[inputs.diskio]]
+      interval = "10s"
+  mem.conf: |-
+    [[inputs.mem]]
+      interval = "10s"
+  swap.conf: |-
+    [[inputs.swap]]
+      interval = "10s"
+  system.conf: |-
+    [[inputs.system]]
+      interval = "10s"
+  hostobject.conf: |-
+    [inputs.hostobject]
+      only_physical_device = false
+      ignore_zero_bytes_disk = true
+      use_nsenter = false
+      ignore_fstypes = '^(tmpfs|autofs|binfmt_misc|devpts|fuse.lxcfs|overlay|proc|squashfs|sysfs)$'
+      ignore_mountpoints = '^(/usr/local/datakit/.*|/run/containerd/.*)$'
+  net.conf: |-
+    [[inputs.net]]
+      interval = "10s"
+  host_processes.conf: |-
+    [[inputs.host_processes]]
+      min_run_time = "10m"
+      open_metric = false
+      enable_listen_ports = false
+      enable_open_files = false
+      only_container_processes = false
+  container.conf: |-
+    [inputs.container]
+      endpoints = [
+        "unix:///var/run/docker.sock",
+        "unix:///var/run/containerd/containerd.sock",
+        "unix:///var/run/crio/crio.sock",
+        "unix:///var/run/k3s/containerd/containerd.sock"
+      ]
+      kspm = false
+      enable_container_metric = true
+      enable_k8s_metric = true
+      enable_pod_metric = false
+      enable_k8s_event = true
+      enable_k8s_node_local = true
+      enable_collect_k8s_job = true
+      container_exclude_log = ["image:*logfwd*", "image:*datakit*"]
+      logging_enable_multiline = true
+      logging_remove_ansi_escape_codes = false
+      logging_file_from_beginning = false
+  kubernetesprometheus.conf: |-
+    [inputs.kubernetesprometheus]
+      node_local = true
+      scrape_interval = "30s"
+      keep_exist_metric_name = true
+      honor_timestamps = true
+      enable_discovery_of_prometheus_pod_annotations = false
+      enable_discovery_of_prometheus_service_annotations = false
+      enable_discovery_of_prometheus_pod_monitors = false
+      enable_discovery_of_prometheus_service_monitors = false
+      [inputs.kubernetesprometheus.global_tags]
+        instance = "__kubernetes_mate_instance"
+        host = "__kubernetes_mate_host"
+  opentelemetry.conf: |-
+    [[inputs.opentelemetry]]
+      [inputs.opentelemetry.http]
+        http_status_ok = 200
+        trace_api = "/otel/v1/traces"
+        metric_api = "/otel/v1/metrics"
+        logs_api = "/otel/v1/logs"
+      [inputs.opentelemetry.grpc]
+        addr = "0.0.0.0:4317"
+        max_payload = 16777216
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  labels:
+    app: daemonset-datakit
+  name: datakit
+  namespace: datakit
+spec:
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      app: daemonset-datakit
+  template:
+    metadata:
+      labels:
+        app: daemonset-datakit
+      annotations:
+        datakit/logs: |
+          [
+            {
+              "disable":       true,
+              "type":          "file",
+              "path":          "/var/log/datakit/log",
+              "source":        "datakit",
+              "storage_index": ""
+            },
+            {
+              "disable":       true,
+              "type":          "file",
+              "path":          "/var/log/datakit/gin.log",
+              "source":        "datakit-gin",
+              "storage_index": ""
+            }
+          ]
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      containers:
+      - env:
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: ENV_K8S_NODE_IP
+          valueFrom:
+            fieldRef:
+              apiVersion: v1
+              fieldPath: status.hostIP
+        - name: ENV_K8S_NODE_NAME
+          valueFrom:
+            fieldRef:
+              apiVersion: v1
+              fieldPath: spec.nodeName
+        - name: ENV_DATAWAY
+          value: "http://dataway.utils.svc.cluster.local:9528?token=CHANGE_ME_WORKSPACE_TOKEN"
+        - name: ENV_CLUSTER_NAME_K8S
+          value: default
+        - name: ENV_GLOBAL_HOST_TAGS
+          value: host=__datakit_hostname,host_ip=__datakit_ip
+        - name: ENV_GLOBAL_ELECTION_TAGS
+          value: ""
+        - name: ENV_DEFAULT_ENABLED_INPUTS
+          value: "statsd,dk,cpu,disk,diskio,mem,swap,system,hostobject,net,host_processes,container,kubernetesprometheus,opentelemetry"
+        - name: ENV_ENABLE_ELECTION
+          value: enable
+        - name: ENV_ELECTION_NODE_LABEL_SELECTOR
+          value: ""
+        - name: ENV_ELECTION_OPERATOR_URL
+          value: ""
+        - name: ENV_HTTP_LISTEN
+          value: 0.0.0.0:9529
+        - name: HOST_PROC
+          value: /rootfs/proc
+        - name: HOST_SYS
+          value: /rootfs/sys
+        - name: HOST_ETC
+          value: /rootfs/etc
+        - name: HOST_VAR
+          value: /rootfs/var
+        - name: HOST_RUN
+          value: /rootfs/run
+        - name: HOST_DEV
+          value: /rootfs/dev
+        - name: HOST_ROOT
+          value: /rootfs
+        image: pubrepo.guance.com/datakit/datakit:2.22.0
+        imagePullPolicy: IfNotPresent
+        name: datakit
+        ports:
+        - containerPort: 9529
+          hostPort: 9529
+          name: http-port
+          protocol: TCP
+        - containerPort: 8125
+          hostPort: 8125
+          name: statsd-port
+          protocol: UDP
+        - containerPort: 4317
+          hostPort: 4317
+          name: otel-grpc-port
+          protocol: TCP
+        resources:
+          requests:
+            cpu: "200m"
+            memory: "128Mi"
+          limits:
+            cpu: "2000m"
+            memory: "4Gi"
+        livenessProbe:
+          httpGet:
+            path: /v1/health
+            port: http-port
+            scheme: HTTP
+          initialDelaySeconds: 120
+          periodSeconds: 15
+          timeoutSeconds: 3
+          failureThreshold: 4
+        securityContext:
+          privileged: true
+        volumeMounts:
+        - name: datakit-conf
+          mountPath: /usr/local/datakit/conf.d/statsd.conf
+          subPath: statsd.conf
+          readOnly: true
+        - name: datakit-conf
+          mountPath: /usr/local/datakit/conf.d/dk.conf
+          subPath: dk.conf
+          readOnly: true
+        - name: datakit-conf
+          mountPath: /usr/local/datakit/conf.d/cpu.conf
+          subPath: cpu.conf
+          readOnly: true
+        - name: datakit-conf
+          mountPath: /usr/local/datakit/conf.d/disk.conf
+          subPath: disk.conf
+          readOnly: true
+        - name: datakit-conf
+          mountPath: /usr/local/datakit/conf.d/diskio.conf
+          subPath: diskio.conf
+          readOnly: true
+        - name: datakit-conf
+          mountPath: /usr/local/datakit/conf.d/mem.conf
+          subPath: mem.conf
+          readOnly: true
+        - name: datakit-conf
+          mountPath: /usr/local/datakit/conf.d/swap.conf
+          subPath: swap.conf
+          readOnly: true
+        - name: datakit-conf
+          mountPath: /usr/local/datakit/conf.d/system.conf
+          subPath: system.conf
+          readOnly: true
+        - name: datakit-conf
+          mountPath: /usr/local/datakit/conf.d/hostobject.conf
+          subPath: hostobject.conf
+          readOnly: true
+        - name: datakit-conf
+          mountPath: /usr/local/datakit/conf.d/net.conf
+          subPath: net.conf
+          readOnly: true
+        - name: datakit-conf
+          mountPath: /usr/local/datakit/conf.d/host_processes.conf
+          subPath: host_processes.conf
+          readOnly: true
+        - name: datakit-conf
+          mountPath: /usr/local/datakit/conf.d/container.conf
+          subPath: container.conf
+          readOnly: true
+        - name: datakit-conf
+          mountPath: /usr/local/datakit/conf.d/kubernetesprometheus.conf
+          subPath: kubernetesprometheus.conf
+          readOnly: true
+        - name: datakit-conf
+          mountPath: /usr/local/datakit/conf.d/opentelemetry.conf
+          subPath: opentelemetry.conf
+          readOnly: true
+        - mountPath: /usr/local/datakit/cache
+          name: cache
+          readOnly: false
+        - mountPath: /rootfs
+          name: rootfs
+          mountPropagation: HostToContainer
+        - mountPath: /var/run
+          name: run
+          mountPropagation: HostToContainer
+        - mountPath: /sys/kernel/debug
+          name: debugfs
+        - mountPath: /var/lib/containerd/container_logs
+          name: container-logs
+          mountPropagation: HostToContainer
+        workingDir: /usr/local/datakit
+      hostIPC: true
+      hostPID: true
+      restartPolicy: Always
+      serviceAccount: datakit
+      serviceAccountName: datakit
+      tolerations:
+      - operator: Exists
+      volumes:
+      - configMap:
+          name: datakit-conf
+        name: datakit-conf
+      - hostPath:
+          path: /
+        name: rootfs
+      - hostPath:
+          path: /var/run
+        name: run
+      - hostPath:
+          path: /sys/kernel/debug
+        name: debugfs
+      - hostPath:
+          path: /root/datakit_cache
+        name: cache
+      - hostPath:
+          path: /var/lib/containerd/container_logs
+        name: container-logs
+  updateStrategy:
+    rollingUpdate:
+      maxUnavailable: 1
+    type: RollingUpdate

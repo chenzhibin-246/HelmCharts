@@ -1,3 +1,4 @@
+{{- $input := include "datakit.traceInput" . -}}
 {{- $dataway := required "datakit.dataway_url is required" (.Values.datakit.dataway_url | default "" | trim) -}}
 {{- if and .Release.IsUpgrade (contains "CHANGE_ME_" $dataway) -}}
 {{- fail "Set datakit.dataway_url to the complete DataWay URL before upgrading" -}}
@@ -24,6 +25,7 @@ spec:
         app: daemonset-datakit
       annotations:
         admission.datakit/enabled: "false"
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum | quote }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -67,14 +69,9 @@ spec:
             - name: ENV_DATAWAY
               value: {{ $dataway | quote }}
             - name: ENV_DEFAULT_ENABLED_INPUTS
-              value: {{ .Values.datakit.default_enabled_inputs | quote }}
-            # DDTrace 和 OTLP/HTTP 共用 9529；OTel 探针的基础地址为 http://datakit-service.datakit.svc.cluster.local:9529/otel。
+              value: {{ $input | quote }}
             - name: ENV_HTTP_LISTEN
               value: {{ .Values.datakit.http_listen | quote }}
-            - name: ENV_INPUT_OTEL_HTTP
-              value: {{ .Values.datakit.otel_http | mustToJson | quote }}
-            - name: ENV_INPUT_OTEL_GRPC
-              value: {{ .Values.datakit.otel_grpc | mustToJson | quote }}
             - name: ENV_LOG
               value: "stdout"
             - name: ENV_LOG_LEVEL
@@ -83,9 +80,11 @@ spec:
             - name: http
               containerPort: 9529
               protocol: TCP
+            {{- if eq $input "opentelemetry" }}
             - name: otlp-grpc
               containerPort: 4317
               protocol: TCP
+            {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           startupProbe:
@@ -107,9 +106,16 @@ spec:
             timeoutSeconds: 3
             failureThreshold: 4
           volumeMounts:
+            - name: datakit-conf
+              mountPath: {{ (first .Values.dkconfig).path | quote }}
+              subPath: {{ $input }}.conf
+              readOnly: true
             - name: cache
               mountPath: /usr/local/datakit/cache
       volumes:
+        - name: datakit-conf
+          configMap:
+            name: datakit-conf
         # 链路接收模式不挂载宿主机根目录或容器运行时。Pod 重建时本地缓存会丢失。
         - name: cache
           emptyDir:

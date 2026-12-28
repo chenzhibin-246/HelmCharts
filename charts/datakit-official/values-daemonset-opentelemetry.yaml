@@ -1,0 +1,166 @@
+# DataKit 2.22.0 · 官方 DaemonSet · 链路仅启用 OpenTelemetry
+# 用于 charts/datakit-2.21.0.tgz，不能传给 charts/datakit/ 轻量版。
+# 启用节点特权和宿主机端口。同一集群只选择一种节点安装方式。
+workload:
+  kind: DaemonSet
+
+image:
+  tag: "2.22.0"
+  pullPolicy: IfNotPresent
+
+datakit:
+  # 仅在私有副本中替换完整 URL。该值会直接写入容器的 ENV_DATAWAY。
+  dataway_url: "http://dataway.utils.svc.cluster.local:9528?token=CHANGE_ME_WORKSPACE_TOKEN"
+  dataway_secret_enabled: false
+  dataway_secret_create: false
+  cluster_name_k8s: "default"
+  http_listen: "0.0.0.0:9529"
+  # 该字段覆盖整个列表。与配套 YAML 的采集器逐项一致。
+  default_enabled_inputs: "statsd,dk,cpu,disk,diskio,mem,swap,system,hostobject,net,host_processes,container,kubernetesprometheus,opentelemetry"
+  enabled_election: "enable"
+
+extraVolumes:
+  - name: container-logs
+    hostPath:
+      path: /var/lib/containerd/container_logs
+extraVolumeMounts:
+  - name: container-logs
+    mountPath: /var/lib/containerd/container_logs
+    mountPropagation: HostToContainer
+
+componentHealthLivenessProbe:
+  enabled: true
+
+# 每项由官方 Chart 写入 datakit-conf 并以只读 subPath 挂载。
+dkconfig:
+  - name: statsd.conf
+    path: /usr/local/datakit/conf.d/statsd.conf
+    value: |-
+      [[inputs.statsd]]
+        protocol = "udp"
+        service_address = ":8125"
+        delete_gauges = true
+        delete_counters = true
+        delete_sets = true
+        delete_timings = true
+        percentiles = [50.0, 90.0, 99.0, 99.9, 99.95, 100.0]
+        percentile_limit = 1000
+        metric_separator = "_"
+        parse_data_dog_tags = true
+        datadog_extensions = true
+        datadog_distributions = true
+  - name: dk.conf
+    path: /usr/local/datakit/conf.d/dk.conf
+    value: |-
+      [[inputs.dk]]
+        enabled = true
+        interval = "30s"
+        metric_types = []
+  - name: cpu.conf
+    path: /usr/local/datakit/conf.d/cpu.conf
+    value: |-
+      [[inputs.cpu]]
+        interval = "10s"
+        percpu = false
+        enable_temperature = true
+        enable_load5s = true
+  - name: disk.conf
+    path: /usr/local/datakit/conf.d/disk.conf
+    value: |-
+      [[inputs.disk]]
+        interval = "10s"
+        only_physical_device = false
+        use_nsenter = false
+        ignore_fstypes = '^(tmpfs|autofs|binfmt_misc|devpts|fuse.lxcfs|overlay|proc|squashfs|sysfs)$'
+        ignore_mountpoints = '^(/usr/local/datakit/.*|/run/containerd/.*)$'
+  - name: diskio.conf
+    path: /usr/local/datakit/conf.d/diskio.conf
+    value: |-
+      [[inputs.diskio]]
+        interval = "10s"
+  - name: mem.conf
+    path: /usr/local/datakit/conf.d/mem.conf
+    value: |-
+      [[inputs.mem]]
+        interval = "10s"
+  - name: swap.conf
+    path: /usr/local/datakit/conf.d/swap.conf
+    value: |-
+      [[inputs.swap]]
+        interval = "10s"
+  - name: system.conf
+    path: /usr/local/datakit/conf.d/system.conf
+    value: |-
+      [[inputs.system]]
+        interval = "10s"
+  - name: hostobject.conf
+    path: /usr/local/datakit/conf.d/hostobject.conf
+    value: |-
+      [inputs.hostobject]
+        only_physical_device = false
+        ignore_zero_bytes_disk = true
+        use_nsenter = false
+        ignore_fstypes = '^(tmpfs|autofs|binfmt_misc|devpts|fuse.lxcfs|overlay|proc|squashfs|sysfs)$'
+        ignore_mountpoints = '^(/usr/local/datakit/.*|/run/containerd/.*)$'
+  - name: net.conf
+    path: /usr/local/datakit/conf.d/net.conf
+    value: |-
+      [[inputs.net]]
+        interval = "10s"
+  - name: host_processes.conf
+    path: /usr/local/datakit/conf.d/host_processes.conf
+    value: |-
+      [[inputs.host_processes]]
+        min_run_time = "10m"
+        open_metric = false
+        enable_listen_ports = false
+        enable_open_files = false
+        only_container_processes = false
+  - name: container.conf
+    path: /usr/local/datakit/conf.d/container.conf
+    value: |-
+      [inputs.container]
+        endpoints = [
+          "unix:///var/run/docker.sock",
+          "unix:///var/run/containerd/containerd.sock",
+          "unix:///var/run/crio/crio.sock",
+          "unix:///var/run/k3s/containerd/containerd.sock"
+        ]
+        kspm = false
+        enable_container_metric = true
+        enable_k8s_metric = true
+        enable_pod_metric = false
+        enable_k8s_event = true
+        enable_k8s_node_local = true
+        enable_collect_k8s_job = true
+        container_exclude_log = ["image:*logfwd*", "image:*datakit*"]
+        logging_enable_multiline = true
+        logging_remove_ansi_escape_codes = false
+        logging_file_from_beginning = false
+  - name: kubernetesprometheus.conf
+    path: /usr/local/datakit/conf.d/kubernetesprometheus.conf
+    value: |-
+      [inputs.kubernetesprometheus]
+        node_local = true
+        scrape_interval = "30s"
+        keep_exist_metric_name = true
+        honor_timestamps = true
+        enable_discovery_of_prometheus_pod_annotations = false
+        enable_discovery_of_prometheus_service_annotations = false
+        enable_discovery_of_prometheus_pod_monitors = false
+        enable_discovery_of_prometheus_service_monitors = false
+        [inputs.kubernetesprometheus.global_tags]
+          instance = "__kubernetes_mate_instance"
+          host = "__kubernetes_mate_host"
+  - name: opentelemetry.conf
+    path: /usr/local/datakit/conf.d/opentelemetry.conf
+    value: |-
+      [[inputs.opentelemetry]]
+        [inputs.opentelemetry.http]
+          http_status_ok = 200
+          trace_api = "/otel/v1/traces"
+          metric_api = "/otel/v1/metrics"
+          logs_api = "/otel/v1/logs"
+        [inputs.opentelemetry.grpc]
+          addr = "0.0.0.0:4317"
+          max_payload = 16777216

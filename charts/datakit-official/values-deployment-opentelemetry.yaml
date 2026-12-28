@@ -1,0 +1,85 @@
+# DataKit 2.22.0 · 官方 Deployment · 链路仅启用 OpenTelemetry
+# 用于 charts/datakit-2.21.0.tgz，不能传给 charts/datakit/ 轻量版。
+# 官方普通 Deployment 模板仍使用特权、宿主机网络和集群 RBAC。
+# 如需非特权集中接收，请选用相同协议的原生 Deployment YAML。
+workload:
+  kind: Deployment
+  replicas: 1
+
+image:
+  tag: "2.22.0"
+  pullPolicy: IfNotPresent
+
+datakit:
+  # 仅在私有副本中替换完整 URL。该值会直接写入容器的 ENV_DATAWAY。
+  dataway_url: "http://dataway.utils.svc.cluster.local:9528?token=CHANGE_ME_WORKSPACE_TOKEN"
+  dataway_secret_enabled: false
+  dataway_secret_create: false
+  cluster_name_k8s: "default"
+  http_listen: "0.0.0.0:9529"
+  # 该字段覆盖整个列表。与配套 YAML 的采集器逐项一致。
+  default_enabled_inputs: "statsd,logfwdserver,dk,opentelemetry"
+  # DataKit 按字符串是否非空决定是否选举，布尔 false 会被模板渲染为非空字符串。
+  enabled_election: ""
+  cache:
+    mountPath: /var/lib/datakit/cache
+
+resources:
+  requests:
+    cpu: "200m"
+    memory: "256Mi"
+  limits:
+    cpu: "2000m"
+    memory: "4Gi"
+
+extraVolumes:
+  - name: datakit-data
+    emptyDir: {}
+extraVolumeMounts:
+  - name: datakit-data
+    mountPath: /usr/local/datakit/data
+
+tolerations: []
+
+# 每项由官方 Chart 写入 datakit-conf 并以只读 subPath 挂载。
+dkconfig:
+  - name: statsd.conf
+    path: /usr/local/datakit/conf.d/statsd.conf
+    value: |-
+      [[inputs.statsd]]
+        protocol = "udp"
+        service_address = ":8125"
+        delete_gauges = true
+        delete_counters = true
+        delete_sets = true
+        delete_timings = true
+        percentiles = [50.0, 90.0, 99.0, 99.9, 99.95, 100.0]
+        percentile_limit = 1000
+        metric_separator = "_"
+        parse_data_dog_tags = true
+        datadog_extensions = true
+        datadog_distributions = true
+  - name: logfwdserver.conf
+    path: /usr/local/datakit/conf.d/logfwdserver.conf
+    value: |-
+      [inputs.logfwdserver]
+        address = "0.0.0.0:9533"
+  - name: dk.conf
+    path: /usr/local/datakit/conf.d/dk.conf
+    value: |-
+      [[inputs.dk]]
+        enabled = true
+        interval = "30s"
+        metric_types = []
+  - name: opentelemetry.conf
+    path: /usr/local/datakit/conf.d/opentelemetry.conf
+    value: |-
+      [[inputs.opentelemetry]]
+        [inputs.opentelemetry.http]
+          http_status_ok = 200
+          trace_api = "/otel/v1/traces"
+          metric_api = "/otel/v1/metrics"
+          logs_api = "/otel/v1/logs"
+        [inputs.opentelemetry.grpc]
+          addr = "0.0.0.0:4317"
+          max_payload = 16777216

@@ -1,6 +1,7 @@
+# DataKit 2.22.0 · 官方 Deployment · 链路仅启用 DDTrace
 # 用于 charts/datakit-2.21.0.tgz，不能传给 charts/datakit/ 轻量版。
 # 官方普通 Deployment 模板仍使用特权、宿主机网络和集群 RBAC。
-# 如需原生非特权 Deployment，请选用 11 号 YAML。
+# 如需非特权集中接收，请选用相同协议的原生 Deployment YAML。
 workload:
   kind: Deployment
   replicas: 1
@@ -17,17 +18,11 @@ datakit:
   cluster_name_k8s: "default"
   http_listen: "0.0.0.0:9529"
   # 该字段覆盖整个列表。与配套 YAML 的采集器逐项一致。
-  default_enabled_inputs: "statsd,opentelemetry,logfwd,dk,ddtrace"
+  default_enabled_inputs: "statsd,logfwdserver,dk,ddtrace"
   # DataKit 按字符串是否非空决定是否选举，布尔 false 会被模板渲染为非空字符串。
   enabled_election: ""
   cache:
     mountPath: /var/lib/datakit/cache
-
-extraEnvs:
-  - name: ENV_INPUT_OTEL_HTTP
-    value: '{"enable":true,"http_status_ok":200,"trace_api":"/otel/v1/traces","metric_api":"/otel/v1/metrics","logs_api":"/otel/v1/logs"}'
-  - name: ENV_INPUT_OTEL_GRPC
-    value: '{"addr":"0.0.0.0:4317","max_payload":16777216}'
 
 resources:
   requests:
@@ -45,3 +40,39 @@ extraVolumeMounts:
     mountPath: /usr/local/datakit/data
 
 tolerations: []
+
+# 每项由官方 Chart 写入 datakit-conf 并以只读 subPath 挂载。
+dkconfig:
+  - name: statsd.conf
+    path: /usr/local/datakit/conf.d/statsd.conf
+    value: |-
+      [[inputs.statsd]]
+        protocol = "udp"
+        service_address = ":8125"
+        delete_gauges = true
+        delete_counters = true
+        delete_sets = true
+        delete_timings = true
+        percentiles = [50.0, 90.0, 99.0, 99.9, 99.95, 100.0]
+        percentile_limit = 1000
+        metric_separator = "_"
+        parse_data_dog_tags = true
+        datadog_extensions = true
+        datadog_distributions = true
+  - name: logfwdserver.conf
+    path: /usr/local/datakit/conf.d/logfwdserver.conf
+    value: |-
+      [inputs.logfwdserver]
+        address = "0.0.0.0:9533"
+  - name: dk.conf
+    path: /usr/local/datakit/conf.d/dk.conf
+    value: |-
+      [[inputs.dk]]
+        enabled = true
+        interval = "30s"
+        metric_types = []
+  - name: ddtrace.conf
+    path: /usr/local/datakit/conf.d/ddtrace.conf
+    value: |-
+      [[inputs.ddtrace]]
+        endpoints = ["/v0.3/traces", "/v0.4/traces", "/v0.5/traces"]

@@ -1,4 +1,5 @@
-DataKit trace receiver: datakit-service.{{ .Release.Namespace }}.svc:9529 (DDTrace and OTLP/HTTP), :4317 (OTLP/gRPC)
+{{- $input := include "datakit.traceInput" . -}}
+DataKit {{ $input }} receiver at datakit-service.{{ .Release.Namespace }}.svc:9529{{ if eq $input "opentelemetry" }}/otel (OTLP/HTTP), port 4317 (OTLP/gRPC){{ end }}
 kubectl -n {{ .Release.Namespace }} rollout status daemonset/datakit
 {{- if contains "CHANGE_ME_" .Values.datakit.dataway_url }}
 WARNING: Set datakit.dataway_url to the correct DataWay endpoint before sending any application data.

@@ -1,0 +1,9 @@
+{{- $input := include "datakit.traceInput" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: datakit-conf
+  namespace: {{ .Release.Namespace | quote }}
+data:
+  {{ $input }}.conf: |-
+    {{- (first .Values.dkconfig).value | nindent 4 }}

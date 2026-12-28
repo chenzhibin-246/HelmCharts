@@ -1,0 +1,160 @@
+# DataKit 2.22.0 · 轻量 DaemonSet · 链路仅启用 OpenTelemetry
+# 首次部署先创建 datakit 命名空间。与官方节点版共用工作负载名称，二选一。
+# 不挂载宿主机目录。Pod 重建后临时缓存会丢失。
+# 在私有副本中完整填写 ENV_DATAWAY，勿提交真实 Token。
+# 每个采集器对应一个只读 subPath 文件。单独更新 ConfigMap 后需滚动重建 Pod。
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: datakit-service
+  namespace: datakit
+spec:
+  type: ClusterIP
+  selector:
+    app: daemonset-datakit
+  ports:
+    - name: http
+      port: 9529
+      protocol: TCP
+      targetPort: http
+    - name: otlp-grpc
+      port: 4317
+      protocol: TCP
+      targetPort: otlp-grpc
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: datakit-conf
+  namespace: datakit
+data:
+  opentelemetry.conf: |-
+    [[inputs.opentelemetry]]
+      [inputs.opentelemetry.http]
+        http_status_ok = 200
+        trace_api = "/otel/v1/traces"
+        metric_api = "/otel/v1/metrics"
+        logs_api = "/otel/v1/logs"
+      [inputs.opentelemetry.grpc]
+        addr = "0.0.0.0:4317"
+        max_payload = 16777216
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: datakit
+  namespace: datakit
+  labels:
+    app: daemonset-datakit
+spec:
+  revisionHistoryLimit: 3
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: daemonset-datakit
+  template:
+    metadata:
+      labels:
+        app: daemonset-datakit
+      annotations:
+        admission.datakit/enabled: "false"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      nodeSelector:
+        kubernetes.io/os: linux
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+        - key: node-role.kubernetes.io/master
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: datakit
+          image: pubrepo.guance.com/datakit/datakit:2.22.0
+          imagePullPolicy: IfNotPresent
+          workingDir: /usr/local/datakit
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: ENV_K8S_NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: ENV_K8S_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: ENV_CLUSTER_NAME_K8S
+              value: "default"
+            - name: ENV_DATAWAY
+              value: "http://dataway.utils.svc.cluster.local:9528?token=CHANGE_ME_WORKSPACE_TOKEN"
+            - name: ENV_DEFAULT_ENABLED_INPUTS
+              value: "opentelemetry"
+            - name: ENV_HTTP_LISTEN
+              value: "0.0.0.0:9529"
+            - name: ENV_LOG
+              value: "stdout"
+            - name: ENV_LOG_LEVEL
+              value: "info"
+          ports:
+            - name: http
+              containerPort: 9529
+              protocol: TCP
+            - name: otlp-grpc
+              containerPort: 4317
+              protocol: TCP
+          resources:
+            requests:
+              cpu: 200m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: http
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 4
+          volumeMounts:
+            - name: datakit-conf
+              mountPath: /usr/local/datakit/conf.d/opentelemetry.conf
+              subPath: opentelemetry.conf
+              readOnly: true
+            - name: cache
+              mountPath: /usr/local/datakit/cache
+      volumes:
+        - name: datakit-conf
+          configMap:
+            name: datakit-conf
+        # 链路接收模式不挂载宿主机根目录或容器运行时。Pod 重建时本地缓存会丢失。
+        - name: cache
+          emptyDir:
+            sizeLimit: 1Gi

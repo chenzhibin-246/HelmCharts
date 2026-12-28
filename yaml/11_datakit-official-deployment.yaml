@@ -1,10 +1,8 @@
-# DataKit 2.22.0 · 基于观测云官方 Deployment 清单调整
+# DataKit 2.22.0 · 官方 Deployment · 链路仅启用 DDTrace
 # https://static.guance.com/datakit-v2/datakit-deployment.yaml
-# 集中接收模式，默认 1 副本，保留官方 5 个采集器和节点本地缓存。
-# 接收地址为 dk-deploy.datakit-deployment.svc.cluster.local。
-# 现有 Operator 指向 9 号地址，切换时需要另行更新注入配置。
-# 在私有副本中填写 ENV_DATAWAY 的普通 DataWay URL 和工作空间写入 Token，勿提交真实值。
-# 仅选择一种安装方式。端口、权限和 Helm 差异见 charts/datakit-official/README.md。
+# 1 副本，使用节点本地缓存。Operator 需改用 dk-deploy.datakit-deployment.svc.cluster.local。
+# 在私有副本中完整填写 ENV_DATAWAY，勿提交真实 Token。
+# 每个采集器对应一个只读 subPath 文件。单独更新 ConfigMap 后需滚动重建 Pod。
 ---
 apiVersion: v1
 kind: Namespace
@@ -28,14 +26,42 @@ spec:
       protocol: UDP
       port: 8125
       targetPort: 8125
-    - name: otel-grpc
-      protocol: TCP
-      port: 4317
-      targetPort: 4317
     - name: logfwd
       protocol: TCP
       port: 9533
       targetPort: 9533
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: datakit-conf
+  namespace: datakit-deployment
+data:
+  statsd.conf: |-
+    [[inputs.statsd]]
+      protocol = "udp"
+      service_address = ":8125"
+      delete_gauges = true
+      delete_counters = true
+      delete_sets = true
+      delete_timings = true
+      percentiles = [50.0, 90.0, 99.0, 99.9, 99.95, 100.0]
+      percentile_limit = 1000
+      metric_separator = "_"
+      parse_data_dog_tags = true
+      datadog_extensions = true
+      datadog_distributions = true
+  logfwdserver.conf: |-
+    [inputs.logfwdserver]
+      address = "0.0.0.0:9533"
+  dk.conf: |-
+    [[inputs.dk]]
+      enabled = true
+      interval = "30s"
+      metric_types = []
+  ddtrace.conf: |-
+    [[inputs.ddtrace]]
+      endpoints = ["/v0.3/traces", "/v0.4/traces", "/v0.5/traces"]
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -66,9 +92,6 @@ spec:
         - name: statsd-port
           containerPort: 8125
           protocol: UDP
-        - name: otel-grpc-port
-          containerPort: 4317
-          protocol: TCP
         - name: logfwd-port
           containerPort: 9533
           protocol: TCP
@@ -88,11 +111,7 @@ spec:
         - name: ENV_HTTP_LISTEN
           value: "0.0.0.0:9529"
         - name: ENV_DEFAULT_ENABLED_INPUTS
-          value: "statsd,opentelemetry,logfwd,dk,ddtrace"
-        - name: ENV_INPUT_OTEL_HTTP
-          value: '{"enable":true,"http_status_ok":200,"trace_api":"/otel/v1/traces","metric_api":"/otel/v1/metrics","logs_api":"/otel/v1/logs"}'
-        - name: ENV_INPUT_OTEL_GRPC
-          value: '{"addr":"0.0.0.0:4317","max_payload":16777216}'
+          value: "statsd,logfwdserver,dk,ddtrace"
         resources:
           requests:
             cpu: "200m"
@@ -101,25 +120,34 @@ spec:
             cpu: "2000m"
             memory: "4Gi"
         volumeMounts:
+        - name: datakit-conf
+          mountPath: /usr/local/datakit/conf.d/statsd.conf
+          subPath: statsd.conf
+          readOnly: true
+        - name: datakit-conf
+          mountPath: /usr/local/datakit/conf.d/logfwdserver.conf
+          subPath: logfwdserver.conf
+          readOnly: true
+        - name: datakit-conf
+          mountPath: /usr/local/datakit/conf.d/dk.conf
+          subPath: dk.conf
+          readOnly: true
+        - name: datakit-conf
+          mountPath: /usr/local/datakit/conf.d/ddtrace.conf
+          subPath: ddtrace.conf
+          readOnly: true
         - name: datakit-cache
           mountPath: /usr/local/datakit/cache
         - name: datakit-data
           mountPath: /usr/local/datakit/data
       restartPolicy: Always
       volumes:
+      - name: datakit-conf
+        configMap:
+          name: datakit-conf
       - name: datakit-cache
         hostPath:
           path: /var/lib/datakit/cache
           type: DirectoryOrCreate
       - name: datakit-data
         emptyDir: {}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: datakit-conf
-  namespace: datakit-deployment
-data:
-  statsd.conf: |
-    # [[inputs.statsd]]
-    # ...
