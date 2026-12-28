@@ -14,8 +14,8 @@ metadata:
     app: sts-utils-rum-dataway
   annotations:
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
-    # 与 DataWay 的 DW_MAX_HTTP_BODY_BYTES=67108864 保持一致。
-    nginx.ingress.kubernetes.io/proxy-body-size: "64m"
+    # Ingress 允许 100MiB，后端 DataWay 的 DW_MAX_HTTP_BODY_BYTES 仍单独生效。
+    nginx.ingress.kubernetes.io/proxy-body-size: "100m"
     # SDK 的查询参数可能带有 Client Token，避免在此入口记录完整上报 URL。
     nginx.ingress.kubernetes.io/enable-access-log: "false"
 spec:
