@@ -1,0 +1,46 @@
+# 每个命名空间安装一个接收端。DataKit Operator 使用 datakit 命名空间中的 datakit-service。
+image:
+  repository: pubrepo.guance.com/datakit/datakit
+  tag: "2.22.0"
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+datakit:
+  # 使用普通 DataWay 和目标业务工作空间 Token，生产值仅写入本地副本。
+  dataway_url: "http://dataway.utils.svc.cluster.local:9528?token=CHANGE_ME_WORKSPACE_TOKEN"
+  # 已有同名 Secret 时设为 false，Helm 将只引用它。
+  dataway_secret_create: true
+  dataway_secret_name: datakit-dataway-secret
+  dataway_secret_key: ENV_DATAWAY
+  default_enabled_inputs: "ddtrace,opentelemetry"
+  cluster_name_k8s: "default"
+  log_level: "info"
+  # 保持与 Service 端口和 Operator 地址一致。
+  http_listen: "0.0.0.0:9529"
+  otel_http:
+    enable: true
+    http_status_ok: 200
+    trace_api: /otel/v1/traces
+    metric_api: /otel/v1/metrics
+    logs_api: /otel/v1/logs
+  otel_grpc:
+    addr: "0.0.0.0:4317"
+    max_payload: 16777216
+
+resources:
+  requests:
+    cpu: 200m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+cacheSizeLimit: 1Gi
+nodeSelector:
+  kubernetes.io/os: linux
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
+  - key: node-role.kubernetes.io/master
+    operator: Exists
+    effect: NoSchedule

@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: datakit-service
+  namespace: {{ .Release.Namespace | quote }}
+spec:
+  type: ClusterIP
+  selector:
+    app: daemonset-datakit
+  ports:
+    - name: http
+      port: 9529
+      protocol: TCP
+      targetPort: http
+    - name: otlp-grpc
+      port: 4317
+      protocol: TCP
+      targetPort: otlp-grpc

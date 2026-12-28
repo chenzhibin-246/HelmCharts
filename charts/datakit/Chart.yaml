@@ -1,0 +1,10 @@
+apiVersion: v2
+name: datakit
+description: Trace receiver DaemonSet for Guance DataKit with DDTrace and OpenTelemetry
+type: application
+version: 2.22.0-trace.1
+appVersion: "2.22.0"
+home: https://docs.guance.com/datakit/datakit-helm/
+sources:
+  - https://github.com/GuanceCloud/datakit
+  - https://pubrepo.guance.com/chartrepo/datakit

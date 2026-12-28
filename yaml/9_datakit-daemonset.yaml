@@ -1,0 +1,159 @@
+# DataKit 2.22.0 · DDTrace 和 OpenTelemetry 链路接收专用 DaemonSet。
+# 先创建 datakit 命名空间，在本地副本中将下方 URL 改为普通 DataWay 地址和业务工作空间写入 Token。
+# 不要使用 RUM Client Token 或 DataWay 网关管理凭据，不要提交真实密钥。
+# kubectl create namespace datakit
+# kubectl create -f yaml/9_datakit-daemonset.yaml
+# 已配置凭据的环境更新时跳过 Secret；变更 ENV_DATAWAY 后滚动重启 DaemonSet。
+# kubectl apply -f yaml/9_datakit-daemonset.yaml -l 'app.kubernetes.io/component!=credentials'
+# kubectl -n datakit rollout status daemonset/datakit --timeout=10m
+# 探针由独立的 DataKit Operator 注入。双协议配置及验证方法见 charts/datakit/README.md。
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: datakit-dataway-secret
+  namespace: datakit
+  labels:
+    app.kubernetes.io/component: credentials
+type: Opaque
+stringData:
+  ENV_DATAWAY: "http://dataway.utils.svc.cluster.local:9528?token=CHANGE_ME_WORKSPACE_TOKEN"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: datakit-service
+  namespace: datakit
+spec:
+  type: ClusterIP
+  selector:
+    app: daemonset-datakit
+  ports:
+    - name: http
+      port: 9529
+      protocol: TCP
+      targetPort: http
+    - name: otlp-grpc
+      port: 4317
+      protocol: TCP
+      targetPort: otlp-grpc
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: datakit
+  namespace: datakit
+  labels:
+    app: daemonset-datakit
+spec:
+  revisionHistoryLimit: 3
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: daemonset-datakit
+  template:
+    metadata:
+      labels:
+        app: daemonset-datakit
+      annotations:
+        admission.datakit/enabled: "false"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      nodeSelector:
+        kubernetes.io/os: linux
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+        - key: node-role.kubernetes.io/master
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: datakit
+          image: pubrepo.guance.com/datakit/datakit:2.22.0
+          imagePullPolicy: IfNotPresent
+          workingDir: /usr/local/datakit
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: ENV_K8S_NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: ENV_K8S_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: ENV_CLUSTER_NAME_K8S
+              value: "default"
+            - name: ENV_DATAWAY
+              valueFrom:
+                secretKeyRef:
+                  name: datakit-dataway-secret
+                  key: ENV_DATAWAY
+            - name: ENV_DEFAULT_ENABLED_INPUTS
+              value: "ddtrace,opentelemetry"
+            # DDTrace 和 OTLP/HTTP 共用 9529；OTel 探针的基础地址为 http://datakit-service.datakit.svc.cluster.local:9529/otel。
+            - name: ENV_HTTP_LISTEN
+              value: "0.0.0.0:9529"
+            - name: ENV_INPUT_OTEL_HTTP
+              value: '{"enable":true,"http_status_ok":200,"trace_api":"/otel/v1/traces","metric_api":"/otel/v1/metrics","logs_api":"/otel/v1/logs"}'
+            - name: ENV_INPUT_OTEL_GRPC
+              value: '{"addr":"0.0.0.0:4317","max_payload":16777216}'
+            - name: ENV_LOG
+              value: "stdout"
+            - name: ENV_LOG_LEVEL
+              value: "info"
+          ports:
+            - name: http
+              containerPort: 9529
+              protocol: TCP
+            - name: otlp-grpc
+              containerPort: 4317
+              protocol: TCP
+          resources:
+            requests:
+              cpu: 200m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: http
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 4
+          volumeMounts:
+            - name: cache
+              mountPath: /usr/local/datakit/cache
+      volumes:
+        # 链路接收模式不挂载宿主机根目录或容器运行时。Pod 重建时本地缓存会丢失。
+        - name: cache
+          emptyDir:
+            sizeLimit: 1Gi
