@@ -1,0 +1,203 @@
+# RustFS 1.0.6 单实例。基于 charts/rustfs/values-single-node.yaml，使用 StatefulSet 管理独立的数据卷和日志卷。
+# 首次部署前确认有默认 StorageClass，或在两个卷模板中填写存储类。静态卷需允许 UID/GID 10001 写入。
+# 已有 Helm 实例时先备份并迁移数据，不能同时让两个实例使用同一目录。请保管好原 Secret。
+# 以下创建命令只在命名空间、Secret 不存在时执行。
+# kubectl create namespace middleware
+# kubectl -n middleware create secret generic rustfs-secret \
+#   --from-literal=RUSTFS_ACCESS_KEY="$(openssl rand -hex 10)" \
+#   --from-literal=RUSTFS_SECRET_KEY="$(openssl rand -hex 20)"
+# kubectl apply -f yaml/3_rustfs-statefulset.yaml
+# kubectl -n middleware rollout status statefulset/rustfs --timeout=12m
+# 集群内 S3 地址 http://rustfs.middleware:9000，区域 us-east-1，使用路径式寻址。
+# 控制台 http://rustfs.middleware:9001。仅在本机临时访问可用 kubectl -n middleware port-forward svc/rustfs 9001:9001
+# 本清单未启用 TLS。修改 ConfigMap 或轮换密钥后，在维护窗口重建 Pod 使配置生效。
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rustfs-config
+  namespace: middleware
+  labels:
+    app: rustfs
+data:
+  RUSTFS_VOLUMES: "/data"
+  RUSTFS_ADDRESS: ":9000"
+  RUSTFS_CONSOLE_ENABLE: "true"
+  RUSTFS_CONSOLE_ADDRESS: ":9001"
+  RUSTFS_REGION: "us-east-1"
+  RUSTFS_OBS_ENVIRONMENT: "production"
+  RUSTFS_OBS_LOGGER_LEVEL: "info"
+  # 在日志卷内由 UID 10001 创建子目录，便于管理目录权限。
+  RUSTFS_OBS_LOG_DIRECTORY: "/logs/rustfs"
+  RUSTFS_OBS_LOG_ROTATION_TIME: "hourly"
+  RUSTFS_OBS_LOG_MAX_SINGLE_FILE_SIZE_BYTES: "67108864"
+  RUSTFS_OBS_LOG_KEEP_FILES: "10"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rustfs-headless
+  namespace: middleware
+  labels:
+    app: rustfs
+spec:
+  clusterIP: None
+  selector:
+    app: rustfs
+    app.kubernetes.io/instance: rustfs-single
+  ports:
+    - name: endpoint
+      port: 9000
+      targetPort: endpoint
+    - name: console
+      port: 9001
+      targetPort: console
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rustfs
+  namespace: middleware
+  labels:
+    app: rustfs
+spec:
+  type: ClusterIP
+  selector:
+    app: rustfs
+    app.kubernetes.io/instance: rustfs-single
+  ports:
+    - name: endpoint
+      port: 9000
+      targetPort: endpoint
+    - name: console
+      port: 9001
+      targetPort: console
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rustfs
+  namespace: middleware
+  labels:
+    app: rustfs
+spec:
+  serviceName: rustfs-headless
+  # 单节点单盘模式。增加副本会创建互不复制的实例，分布式部署需另行规划拓扑。
+  replicas: 1
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app: rustfs
+      app.kubernetes.io/instance: rustfs-single
+  template:
+    metadata:
+      labels:
+        app: rustfs
+        app.kubernetes.io/instance: rustfs-single
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 120
+      nodeSelector:
+        kubernetes.io/os: linux
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: rustfs
+          image: docker.m.daocloud.io/rustfs/rustfs:1.0.6@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/bin/rustfs"]
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          envFrom:
+            - configMapRef:
+                name: rustfs-config
+          env:
+            - name: RUSTFS_ACCESS_KEY_FILE
+              value: /run/secrets/rustfs/access-key
+            - name: RUSTFS_SECRET_KEY_FILE
+              value: /run/secrets/rustfs/secret-key
+          ports:
+            - name: endpoint
+              containerPort: 9000
+            - name: console
+              containerPort: 9001
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          startupProbe:
+            httpGet:
+              path: /health
+              port: endpoint
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 120
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: endpoint
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: endpoint
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 6
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: logs
+              mountPath: /logs
+            - name: tmp
+              mountPath: /tmp
+            - name: credentials
+              mountPath: /run/secrets/rustfs
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: credentials
+          secret:
+            secretName: rustfs-secret
+            defaultMode: 0440
+            items:
+              - key: RUSTFS_ACCESS_KEY
+                path: access-key
+              - key: RUSTFS_SECRET_KEY
+                path: secret-key
+  # 默认保留 data-rustfs-0 和 logs-rustfs-0。请另外安排异机备份。
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        # storageClassName: rustfs-local
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 10Gi
+    - metadata:
+        name: logs
+      spec:
+        # storageClassName: rustfs-local
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 2Gi
