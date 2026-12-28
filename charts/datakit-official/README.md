@@ -15,10 +15,26 @@
 
 每份清单都把全部已启用的采集器写入同一命名空间的 `ConfigMap/datakit-conf`。每个键对应一个 TOML 文件，用 `subPath` 挂到 `/usr/local/datakit/conf.d/<采集器名>.conf`。Helm 的 [dkconfig](https://docs.guance.com/datakit/datakit-helm/) 列表生成相应的 ConfigMap 和挂载。启用名单 `ENV_DEFAULT_ENABLED_INPUTS` 与文件逐项对应，已去除重复的模块级环境变量。
 
-- 节点版保留 `statsd`、`dk`、`cpu`、`disk`、`diskio`、`mem`、`swap`、`system`、`hostobject`、`net`、`host_processes`、`container`、`kubernetesprometheus`，再加所选链路采集器。Kubernetes Prometheus 的 Pod、Service 注解和 Monitor 自动发现开关保留关闭状态，按需配置采集目标。
+- 节点版保留 `statsd`、`dk`、`cpu`、`disk`、`diskio`、`mem`、`swap`、`system`、`hostobject`、`net`、`host_processes`、`container`、`kubernetesprometheus`，再加所选链路采集器。Kubernetes Prometheus 按 Pod 和 Service 注解自动发现，PodMonitor、ServiceMonitor 发现保持关闭。
 - 集中版默认 1 副本，启用 `statsd`、`dk`、`logfwdserver` 和所选链路采集器。上游 Deployment 列表里的 `logfwd` 已按[接收端配置](https://docs.guance.com/integrations/logfwdserver/) 改用 `logfwdserver.conf`，监听 TCP 9533。选举开关用空字符串关闭，详见[选举配置](https://docs.guance.com/datakit/election/)。
 - 修改采集范围时同时调整启用列表、配置文件和挂载。Helm 需要提供完整的 `dkconfig` 列表。仅修改原生 ConfigMap 后，执行 `kubectl -n datakit rollout restart daemonset/datakit` 或 `kubectl -n datakit-deployment rollout restart deployment/datakit`，按实际工作负载二选一。[Kubernetes subPath 挂载说明](https://kubernetes.io/docs/concepts/configuration/configmap/)
 - `ENV_DATAWAY` 仍直接保留在容器环境变量。请在私有副本中替换普通 DataWay 的完整 URL 和工作空间写入 Token。Helm 使用 `datakit.dataway_url`，无需单独创建 DataWay Secret。请勿将真实凭据提交到仓库。
+
+## 节点采集范围
+
+10、13 号清单与两份 DaemonSet values 面向使用标准 containerd 套接字的环境。容器采集只连接 `unix:///var/run/containerd/containerd.sock`。其他运行时或自定义路径需修改 `container.conf` 的 `endpoints` 并核对挂载。主机对象仍正常采集，`hostobject.conf` 的 `disable_cloud_provider_sync = true` 关闭云厂商元数据同步。需要云标签时可按环境恢复。
+
+启用[注解自动发现](https://docs.guance.com/integrations/kubernetesprometheus/)后，集群内已有的匹配目标也可能被采集。部署前核对范围，避免 Pod 与其 Service 重复声明。下面示例放在工作负载的 `spec.template.metadata` 或 Service 的 `metadata` 下，端口需与目标 Pod 真实声明和监听的 `containerPort` 一致。
+
+```yaml
+annotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "8080"
+  prometheus.io/path: "/metrics"
+  prometheus.io/param_measurement: "orders"
+```
+
+默认每 30 秒采集一次。可通过 DataKit 的 `datakit_input_kubernetesprometheus_collect_pts_total` 和下游指标集核对。原生清单的 Pod 模板已更新配置摘要，后续自行修改 ConfigMap 内容时仍需更新摘要或执行滚动重启。
 
 ## 端口和权限差异
 

@@ -181,6 +181,7 @@ data:
             "envs": {
               "DD_AGENT_HOST": "datakit-service.datakit.svc.cluster.local",
               "DD_TRACE_AGENT_PORT": "9529",
+              "DD_REMOTE_CONFIGURATION_ENABLED": "false",
               "DD_SERVICE": "{fieldRef:metadata.labels['app']}",
               "POD_NAME": "{fieldRef:metadata.name}",
               "POD_NAMESPACE": "{fieldRef:metadata.namespace}",
@@ -213,6 +214,7 @@ data:
             "envs": {
               "DD_AGENT_HOST": "datakit-service.datakit.svc.cluster.local",
               "DD_TRACE_AGENT_PORT": "9529",
+              "DD_REMOTE_CONFIGURATION_ENABLED": "false",
               "DD_SERVICE": "{fieldRef:metadata.labels['app']}",
               "POD_NAME": "{fieldRef:metadata.name}",
               "POD_NAMESPACE": "{fieldRef:metadata.namespace}",
@@ -243,6 +245,7 @@ data:
             "envs": {
               "DD_AGENT_HOST": "datakit-service.datakit.svc.cluster.local",
               "DD_TRACE_AGENT_PORT": "9529",
+              "DD_REMOTE_CONFIGURATION_ENABLED": "false",
               "DD_SERVICE": "{fieldRef:metadata.labels['app']}",
               "POD_NAME": "{fieldRef:metadata.name}",
               "POD_NAMESPACE": "{fieldRef:metadata.namespace}",
@@ -274,6 +277,7 @@ data:
             "envs": {
               "DD_AGENT_HOST": "datakit-service.datakit.svc.cluster.local",
               "DD_TRACE_AGENT_PORT": "9529",
+              "DD_REMOTE_CONFIG_ENABLED": "false",
               "DD_SERVICE": "{fieldRef:metadata.labels['app']}",
               "POD_NAME": "{fieldRef:metadata.name}",
               "POD_NAMESPACE": "{fieldRef:metadata.namespace}",
@@ -305,6 +309,7 @@ data:
             "envs": {
               "DD_AGENT_HOST": "datakit-service.datakit.svc.cluster.local",
               "DD_TRACE_AGENT_PORT": "9529",
+              "DD_REMOTE_CONFIG_ENABLED": "false",
               "DD_SERVICE": "{fieldRef:metadata.labels['app']}",
               "POD_NAME": "{fieldRef:metadata.name}",
               "POD_NAMESPACE": "{fieldRef:metadata.namespace}",
@@ -347,7 +352,7 @@ spec:
     metadata:
       annotations:
         datakit.guance.com/trace-profile: ddtrace-and-otel
-        datakit.guance.com/config-sha256: 5e177f04f89207261f099ae2dc861ad25963da450f4aff64531672ce1219a6d3
+        datakit.guance.com/config-sha256: "6b2f549bdd359b1eaa57d2c07392f10eebd87e6e6fc613c1f2e251e0e9232050"
       labels:
         app: datakit-operator
     spec:

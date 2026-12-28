@@ -97,6 +97,7 @@ dkconfig:
     path: /usr/local/datakit/conf.d/hostobject.conf
     value: |-
       [inputs.hostobject]
+        disable_cloud_provider_sync = true
         only_physical_device = false
         ignore_zero_bytes_disk = true
         use_nsenter = false
@@ -120,12 +121,7 @@ dkconfig:
     path: /usr/local/datakit/conf.d/container.conf
     value: |-
       [inputs.container]
-        endpoints = [
-          "unix:///var/run/docker.sock",
-          "unix:///var/run/containerd/containerd.sock",
-          "unix:///var/run/crio/crio.sock",
-          "unix:///var/run/k3s/containerd/containerd.sock"
-        ]
+        endpoints = ["unix:///var/run/containerd/containerd.sock"]
         kspm = false
         enable_container_metric = true
         enable_k8s_metric = true
@@ -145,8 +141,8 @@ dkconfig:
         scrape_interval = "30s"
         keep_exist_metric_name = true
         honor_timestamps = true
-        enable_discovery_of_prometheus_pod_annotations = false
-        enable_discovery_of_prometheus_service_annotations = false
+        enable_discovery_of_prometheus_pod_annotations = true
+        enable_discovery_of_prometheus_service_annotations = true
         enable_discovery_of_prometheus_pod_monitors = false
         enable_discovery_of_prometheus_service_monitors = false
         [inputs.kubernetesprometheus.global_tags]

@@ -112,6 +112,7 @@ data:
             "envs": {
               "DD_AGENT_HOST": "datakit-service.datakit.svc.cluster.local",
               "DD_TRACE_AGENT_PORT": "9529",
+              "DD_REMOTE_CONFIGURATION_ENABLED": "false",
               "DD_SERVICE": "{fieldRef:metadata.labels['app']}",
               "POD_NAME": "{fieldRef:metadata.name}",
               "POD_NAMESPACE": "{fieldRef:metadata.namespace}",
@@ -144,6 +145,7 @@ data:
             "envs": {
               "DD_AGENT_HOST": "datakit-service.datakit.svc.cluster.local",
               "DD_TRACE_AGENT_PORT": "9529",
+              "DD_REMOTE_CONFIGURATION_ENABLED": "false",
               "DD_SERVICE": "{fieldRef:metadata.labels['app']}",
               "POD_NAME": "{fieldRef:metadata.name}",
               "POD_NAMESPACE": "{fieldRef:metadata.namespace}",
@@ -174,6 +176,7 @@ data:
             "envs": {
               "DD_AGENT_HOST": "datakit-service.datakit.svc.cluster.local",
               "DD_TRACE_AGENT_PORT": "9529",
+              "DD_REMOTE_CONFIGURATION_ENABLED": "false",
               "DD_SERVICE": "{fieldRef:metadata.labels['app']}",
               "POD_NAME": "{fieldRef:metadata.name}",
               "POD_NAMESPACE": "{fieldRef:metadata.namespace}",
@@ -205,6 +208,7 @@ data:
             "envs": {
               "DD_AGENT_HOST": "datakit-service.datakit.svc.cluster.local",
               "DD_TRACE_AGENT_PORT": "9529",
+              "DD_REMOTE_CONFIG_ENABLED": "false",
               "DD_SERVICE": "{fieldRef:metadata.labels['app']}",
               "POD_NAME": "{fieldRef:metadata.name}",
               "POD_NAMESPACE": "{fieldRef:metadata.namespace}",
@@ -236,6 +240,7 @@ data:
             "envs": {
               "DD_AGENT_HOST": "datakit-service.datakit.svc.cluster.local",
               "DD_TRACE_AGENT_PORT": "9529",
+              "DD_REMOTE_CONFIG_ENABLED": "false",
               "DD_SERVICE": "{fieldRef:metadata.labels['app']}",
               "POD_NAME": "{fieldRef:metadata.name}",
               "POD_NAMESPACE": "{fieldRef:metadata.namespace}",
@@ -278,6 +283,7 @@ spec:
   template:
     metadata:
       annotations:
+        datakit.guance.com/config-sha256: "02988e841c5006517631b53c5d5117416568df172400dd2953ccec807447f87a"
         datakit.guance.com/trace-profile: "ddtrace"
       labels:
         app: datakit-operator

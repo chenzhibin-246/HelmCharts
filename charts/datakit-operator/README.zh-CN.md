@@ -86,6 +86,7 @@ spec:
 | PHP，musl | `ddtrace-php-musl` | 不提供 |
 
 - 本仓库的选择标签由 `label_selectors` 定义。`check_annotation: false` 表示按标签使用规则中指定的镜像，无需再填版本注解。需要其他语言版本时，请对照 [DDTrace](https://docs.guance.com/datakit/operator-ddtrace/) 或 [OpenTelemetry](https://docs.guance.com/datakit/operator-otel/) 的运行时兼容表。
+- 7 号、DDTrace values 和按标签合并的示例默认关闭 DDTrace 探针的远程配置轮询，避免对 DataKit 反复请求 `/v0.7/config`。Java、Python、Node.js 注入 `DD_REMOTE_CONFIGURATION_ENABLED=false`，PHP GNU 与 musl 注入 `DD_REMOTE_CONFIG_ENABLED=false`。更新 Operator 后，已运行的业务 Pod 需重新创建才会采用新变量。
 - DDTrace 通过 `DD_AGENT_HOST` 和 `DD_TRACE_AGENT_PORT=9529` 上报。Java JMX 另使用 UDP 8125。OTel 使用 `http/protobuf`，基础地址 `http://datakit-service.datakit.svc.cluster.local:9529/otel`，探针追加 `/v1/traces`。示例只开启 Trace 导出。
 - `DD_SERVICE` 或 `OTEL_SERVICE_NAME` 从 `metadata.labels['app']` 读取。业务容器已有同名环境变量时通常保留原值。Operator 不自动识别运行时，Pod 内多个普通容器都会受到注入影响。
 - 在 Pod 模板的 **annotations** 中设置 `admission.datakit/tracing.enabled: "false"` 可停用链路注入。只停用某种探针时使用 `admission.datakit/ddtrace.enabled` 或 `admission.datakit/otel.enabled`。使用 `admission.datakit/enabled: "false"` 可停用该 Operator 的全部 Pod 变更。
@@ -108,5 +109,6 @@ DDTrace 应出现 `datakit-lib-init`，OpenTelemetry 应出现 `datakit-otel-lib
 
 ## 上游版本
 
+- 为兼容 Helm 4 严格校验，仓库中的 Chart 版本号使用 `1.10.4`。默认镜像标签和 `appVersion` 仍为 `v1.10.4`。
 - 两份原生文件以 [官方 YAML](https://static.guance.com/datakit-operator/datakit-operator.yaml) v1.10.5 为基础，保留配套 Webhook、CA、Service 和 RBAC，调整探针规则、镜像拉取策略和用于区分两套部署的 Pod 模板注解。
 - 本目录以[官方 Helm v1.10.4](https://pubrepo.guance.com/chartrepo/datakit-operator/charts/datakit-operator-v1.10.4.tgz) 为基础，包含对应原始模板及两份附加 values。[发布索引](https://pubrepo.guance.com/chartrepo/datakit-operator/index.yaml) 的官方压缩包 SHA-256 为 `0dcb1655334e48a7d4e0e1c117dc34bc5de4241b555e8523ac9d4b10a8325e23`。此值只对应下载的上游包。
