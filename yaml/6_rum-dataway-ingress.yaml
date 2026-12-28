@@ -1,0 +1,62 @@
+# 观测云 RUM 与会话重放专用入口，配合 yaml/5_rum-dataway-statefulset.yaml 使用。
+# 先部署 utils/rum-dataway。将下方两处 rum.example.com 替换为专用域名，并在 utils 中准备匹配的 TLS 证书。
+# 请勿在同一域名混用其他 Ingress、通配路径、use-regex 或 rewrite-target，以免扩大匹配范围。
+# 仅允许经过本入口的四条路径。禁止从公网直连 NodePort 30929，或在仅使用 Ingress 时将后端改为 ClusterIP。
+# SDK 使用 HTTPS，site 填写入口地址。保留原路径、查询参数及 Origin，由 DataWay 处理认证与跨域预检。
+# Exact 只匹配路径。若需限制 HTTP 方法，在上游 WAF 或负载均衡器仅放行 POST 和 OPTIONS。
+# kubectl apply -f yaml/6_rum-dataway-ingress.yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: rum-dataway
+  namespace: utils
+  labels:
+    app: sts-utils-rum-dataway
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    # 与 DataWay 的 DW_MAX_HTTP_BODY_BYTES=67108864 保持一致。
+    nginx.ingress.kubernetes.io/proxy-body-size: "64m"
+    # SDK 的查询参数可能带有 Client Token，避免在此入口记录完整上报 URL。
+    nginx.ingress.kubernetes.io/enable-access-log: "false"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - rum.example.com
+      secretName: rum-dataway-tls
+  rules:
+    - host: rum.example.com
+      http:
+        paths:
+          # RUM 事件
+          - path: /v1/write/rum
+            pathType: Exact
+            backend:
+              service:
+                name: rum-dataway
+                port:
+                  number: 9528
+          # 会话重放数据
+          - path: /v1/write/rum/replay
+            pathType: Exact
+            backend:
+              service:
+                name: rum-dataway
+                port:
+                  number: 9528
+          # 会话重放关联资源上传
+          - path: /v1/write/rum/replay_assets
+            pathType: Exact
+            backend:
+              service:
+                name: rum-dataway
+                port:
+                  number: 9528
+          # 会话重放关联资源存在性检查
+          - path: /v1/check/rum/replay_assets
+            pathType: Exact
+            backend:
+              service:
+                name: rum-dataway
+                port:
+                  number: 9528
