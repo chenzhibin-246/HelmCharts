@@ -29,7 +29,7 @@ data:
     mysqlx = 0
     require_secure_transport = ON
     # 按 4Gi 内存上限设置的起点，交付前结合各服务的连接池和峰值压测调整。
-    max_connections = 500
+    max_connections = 5000
     innodb_buffer_pool_size = 2G
     max_allowed_packet = 64M
     # 保留 7 天 binlog，按磁盘增长和恢复要求调整。另行配置异机备份。
