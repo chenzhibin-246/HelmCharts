@@ -1,0 +1,181 @@
+# 观测云 RUM DataWay 1.30.0 · https://docs.guance.com/deployment/dataway/
+# 在管理后台单独注册 RUM 网关，登记客户端可达的 HTTPS 地址。两个副本共用该网关的 UUID。
+# 在本地副本的 env 中填写 DW_UUID 和系统工作空间 DW_TOKEN，核对 DW_REMOTE_HOST。勿提交真实凭据。
+# Web SDK 直连使用 applicationId、site 和 clientToken，禁止将 DW_TOKEN 下发给客户端。
+# 部署版可在 front-web-config 中配置 rumDatawayUrl。公网代理应保留 Origin、查询参数及必要的请求头。
+# 入口放行 /v1/write/rum 及所需的跨域预检。启用会话回放时还要核对以下路径：
+# /v1/write/rum/replay、/v1/write/rum/replay_assets、/v1/check/rum/replay_assets。
+# 默认需要两个可调度节点，每个副本独占 100Gi 缓存卷。禁止复用普通 DataWay 的缓存卷。
+# 命名空间不存在时先执行 kubectl create namespace utils
+# kubectl apply -f yaml/5_rum-dataway-statefulset.yaml
+# kubectl -n utils rollout status statefulset/rum-dataway --timeout=12m
+# 验收时用真实 SDK 上报，核对浏览器请求与目标 RUM 应用的 View 数据，并按需验证会话回放。
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rum-dataway
+  namespace: utils
+  labels:
+    app: sts-utils-rum-dataway
+spec:
+  # 默认 HTTP，外部接入应限制来源并配置 TLS 终止。仅集群内使用时改为 ClusterIP 并删除 nodePort。
+  type: NodePort
+  ipFamilyPolicy: SingleStack
+  selector:
+    app: sts-utils-rum-dataway
+  ports:
+    - name: 9528tcp02
+      port: 9528
+      protocol: TCP
+      targetPort: 9528
+      nodePort: 30929
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rum-dataway
+  namespace: utils
+  labels:
+    app: sts-utils-rum-dataway
+spec:
+  serviceName: rum-dataway
+  replicas: 2
+  revisionHistoryLimit: 2
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # 双副本灰度升级时先设为 1，确认 rum-dataway-1 写入与缓存重放正常后再改回 0。
+      partition: 0
+  selector:
+    matchLabels:
+      app: sts-utils-rum-dataway
+  template:
+    metadata:
+      labels:
+        app: sts-utils-rum-dataway
+      annotations:
+        datakit/logs: |
+          [
+            {
+              "disable": false,
+              "source": "dataway",
+              "service": "rum-dataway",
+              "multiline_match": "^\\d{4}|^\\[GIN\\]"
+            }
+          ]
+        datakit/prom.instances: |
+          [[inputs.prom]]
+            url = "http://$IP:9090/metrics"
+            source = "dataway"
+            measurement_name = "dw"
+            interval = "10s"
+            disable_instance_tag = true
+          [inputs.prom.tags]
+            service = "rum-dataway"
+            instance = "$PODNAME"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      nodeSelector:
+        kubernetes.io/os: linux
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: sts-utils-rum-dataway
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: dataway
+          image: pubrepo.guance.com/dataflux/dataway:1.30.0@sha256:5e14801baf4ab3a0effaf89c76d68897fde609c9e8659fe83c3ed3b559bd6f96
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: DW_UUID
+              value: "CHANGE_ME_RUM_DW_UUID"
+            - name: DW_TOKEN
+              value: "CHANGE_ME_SYSTEM_WORKSPACE_TOKEN"
+            # 填写可达的 Kodo 或下一级 DataWay 地址。挂载 dataway.yaml 会使容器优先使用文件配置。
+            - name: DW_REMOTE_HOST
+              value: "http://kodo.forethought-kodo:9527"
+            - name: DW_BIND
+              value: "0.0.0.0:9528"
+            - name: DW_PROM_LISTEN
+              value: "0.0.0.0:9090"
+            # 公网 RUM 入口禁用计量写入。其他非 RUM 路径由入口代理按需限制。
+            - name: DW_DISABLED_APIS
+              value: "/v1/write/metering"
+            - name: DW_LOG
+              value: "stdout"
+            - name: DW_LOG_LEVEL
+              value: "info"
+            - name: DW_GIN_LOG
+              value: "stdout"
+            - name: DW_HTTP_TIMEOUT
+              value: "30s"
+            - name: DW_MAX_HTTP_BODY_BYTES
+              value: "67108864"
+            - name: DW_HTTP_CLIENT_TRACE
+              value: "true"
+            - name: DW_COPY_BUFFER_DROP_SIZE
+              value: "262144"
+            # 每个副本的 100Gi 卷分配 80Gi 缓存，剩余空间供轮转和文件系统使用。
+            - name: DW_DISKCACHE_DIR
+              value: "cache"
+            - name: DW_DISKCACHE_CAPACITY_MB
+              value: "81920"
+          ports:
+            - name: http
+              containerPort: 9528
+            - name: metrics
+              containerPort: 9090
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              cpu: "4"
+              memory: 4Gi
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 120
+          # 如禁用 /v1/ping 或开启 disable_404page，需将此探针改为 TCP 9528。
+          readinessProbe:
+            httpGet:
+              path: /v1/ping
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          volumeMounts:
+            - name: dataway-cache
+              mountPath: /usr/local/cloudcare/dataflux/dataway/cache
+  # 缓存可能含业务数据和凭据。使用受保护的独立卷，迁移时保留原路径及 .pos 文件。
+  volumeClaimTemplates:
+    - metadata:
+        name: dataway-cache
+      spec:
+        # 默认使用集群的默认存储类。如需指定，请取消注释并替换成实际存储类名称。
+        # storageClassName: your-storage-class
+        accessModes:
+          - ReadWriteOnce
+        volumeMode: Filesystem
+        resources:
+          requests:
+            storage: 100Gi
