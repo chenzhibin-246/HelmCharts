@@ -8,32 +8,9 @@
 # 此清单面向新装。官网示例的 serviceName 为 dataway，本文件为 dataway-headless，旧实例不能直接原地切换。
 # 更新前请保留原网关的 UUID、Token 和缓存卷，勿直接应用未填写的模板。
 # kubectl apply -f yaml/4_dataway-statefulset.yaml
-# 修改 env 会触发滚动更新。若只修改了 ConfigMap，请在维护窗口执行 kubectl -n utils rollout restart statefulset/dataway
+# 所有 DataWay 参数均在容器 env 中配置，修改后应用清单会触发滚动更新。
 # kubectl -n utils rollout status statefulset/dataway --timeout=12m
 # 验收时检查 /v1/ping、管理后台心跳，并在目标工作空间查到带唯一标记的测试日志。
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: dataway-config
-  namespace: utils
-  labels:
-    app: sts-utils-dataway
-data:
-  # 填写可达的 Kodo 或下一级 DataWay 地址。挂载 dataway.yaml 会使容器优先使用文件配置。
-  DW_REMOTE_HOST: "http://kodo.forethought-kodo:9527"
-  DW_BIND: "0.0.0.0:9528"
-  DW_PROM_LISTEN: "0.0.0.0:9090"
-  DW_LOG: "stdout"
-  DW_LOG_LEVEL: "info"
-  DW_GIN_LOG: "stdout"
-  DW_HTTP_TIMEOUT: "30s"
-  DW_MAX_HTTP_BODY_BYTES: "67108864"
-  DW_HTTP_CLIENT_TRACE: "true"
-  DW_COPY_BUFFER_DROP_SIZE: "262144"
-  # 每个副本的 100Gi 卷分配 80Gi 缓存，剩余空间供轮转和文件系统使用。
-  DW_DISKCACHE_DIR: "cache"
-  DW_DISKCACHE_CAPACITY_MB: "81920"
 ---
 apiVersion: v1
 kind: Service
@@ -139,14 +116,37 @@ spec:
               drop: ["ALL"]
             seccompProfile:
               type: RuntimeDefault
-          envFrom:
-            - configMapRef:
-                name: dataway-config
           env:
             - name: DW_UUID
               value: "CHANGE_ME_DW_UUID"
             - name: DW_TOKEN
               value: "CHANGE_ME_SYSTEM_WORKSPACE_TOKEN"
+            # 填写可达的 Kodo 或下一级 DataWay 地址。挂载 dataway.yaml 会使容器优先使用文件配置。
+            - name: DW_REMOTE_HOST
+              value: "http://kodo.forethought-kodo:9527"
+            - name: DW_BIND
+              value: "0.0.0.0:9528"
+            - name: DW_PROM_LISTEN
+              value: "0.0.0.0:9090"
+            - name: DW_LOG
+              value: "stdout"
+            - name: DW_LOG_LEVEL
+              value: "info"
+            - name: DW_GIN_LOG
+              value: "stdout"
+            - name: DW_HTTP_TIMEOUT
+              value: "30s"
+            - name: DW_MAX_HTTP_BODY_BYTES
+              value: "67108864"
+            - name: DW_HTTP_CLIENT_TRACE
+              value: "true"
+            - name: DW_COPY_BUFFER_DROP_SIZE
+              value: "262144"
+            # 每个副本的 100Gi 卷分配 80Gi 缓存，剩余空间供轮转和文件系统使用。
+            - name: DW_DISKCACHE_DIR
+              value: "cache"
+            - name: DW_DISKCACHE_CAPACITY_MB
+              value: "81920"
           ports:
             - name: http
               containerPort: 9528
