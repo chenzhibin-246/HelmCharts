@@ -1,0 +1,216 @@
+# 观测云 DataWay 1.30.0 · https://docs.guance.com/deployment/dataway/
+# 新装前在管理后台新建数据网关，登记采集端可达的实际地址。在本地副本替换 stringData 中的两个占位符。
+# 两个副本使用同一网关 UUID 和系统工作空间 Token，不能随机生成，也不要提交真实凭据。
+# 核对下游 DW_REMOTE_HOST、入口 NodePort 和存储类。默认需要两个可调度节点，每个副本独占 100Gi 卷。
+# 命名空间不存在时先执行 kubectl create namespace utils
+# 首次安装（同时创建 Secret）
+# kubectl create -f yaml/4_dataway-statefulset.yaml
+# 此清单面向新装。官网示例的 serviceName 为 dataway，本文件为 dataway-headless，旧实例不能直接原地切换。
+# 已有实例先核对原 Secret、选择器和卷模板，勿覆盖原凭据或删除缓存卷。
+# 更新本清单部署的实例时跳过 Secret，配置或凭据变化后需要在维护窗口滚动重启。
+# kubectl apply -f yaml/4_dataway-statefulset.yaml -l 'app.kubernetes.io/component!=credentials'
+# kubectl -n utils rollout status statefulset/dataway --timeout=12m
+# 验收时检查 /v1/ping、管理后台心跳，并在目标工作空间查到带唯一标记的测试日志。
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: dataway-auth
+  namespace: utils
+  labels:
+    app: sts-utils-dataway
+    app.kubernetes.io/component: credentials
+type: Opaque
+stringData:
+  DW_UUID: "CHANGE_ME_DW_UUID"
+  DW_TOKEN: "CHANGE_ME_SYSTEM_WORKSPACE_TOKEN"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dataway-config
+  namespace: utils
+  labels:
+    app: sts-utils-dataway
+data:
+  # 填写可达的 Kodo 或下一级 DataWay 地址。挂载 dataway.yaml 会使容器优先使用文件配置。
+  DW_REMOTE_HOST: "http://kodo.forethought-kodo:9527"
+  DW_BIND: "0.0.0.0:9528"
+  DW_PROM_LISTEN: "0.0.0.0:9090"
+  DW_LOG: "stdout"
+  DW_LOG_LEVEL: "info"
+  DW_GIN_LOG: "stdout"
+  DW_HTTP_TIMEOUT: "30s"
+  DW_MAX_HTTP_BODY_BYTES: "67108864"
+  DW_HTTP_CLIENT_TRACE: "true"
+  DW_COPY_BUFFER_DROP_SIZE: "262144"
+  # 每个副本的 100Gi 卷分配 80Gi 缓存，剩余空间供轮转和文件系统使用。
+  DW_DISKCACHE_DIR: "cache"
+  DW_DISKCACHE_CAPACITY_MB: "81920"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dataway-headless
+  namespace: utils
+  labels:
+    app: sts-utils-dataway
+spec:
+  clusterIP: None
+  selector:
+    app: sts-utils-dataway
+  ports:
+    - name: http
+      port: 9528
+      targetPort: http
+    - name: metrics
+      port: 9090
+      targetPort: metrics
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dataway
+  namespace: utils
+  labels:
+    app: sts-utils-dataway
+spec:
+  # 默认 HTTP，外部接入应限制来源并配置 TLS 终止。仅集群内使用时改为 ClusterIP 并删除 nodePort。
+  type: NodePort
+  ipFamilyPolicy: SingleStack
+  selector:
+    app: sts-utils-dataway
+  ports:
+    - name: http
+      port: 9528
+      targetPort: http
+      nodePort: 30928
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: dataway
+  namespace: utils
+  labels:
+    app: sts-utils-dataway
+spec:
+  serviceName: dataway-headless
+  replicas: 2
+  revisionHistoryLimit: 2
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # 双副本灰度升级时先设为 1，确认 dataway-1 写入与缓存重放正常后再改回 0。
+      partition: 0
+  selector:
+    matchLabels:
+      app: sts-utils-dataway
+  template:
+    metadata:
+      labels:
+        app: sts-utils-dataway
+      annotations:
+        datakit/logs: |
+          [
+            {
+              "disable": false,
+              "source": "dataway",
+              "service": "dataway",
+              "multiline_match": "^\\d{4}|^\\[GIN\\]"
+            }
+          ]
+        datakit/prom.instances: |
+          [[inputs.prom]]
+            url = "http://$IP:9090/metrics"
+            source = "dataway"
+            measurement_name = "dw"
+            interval = "10s"
+            disable_instance_tag = true
+          [inputs.prom.tags]
+            service = "dataway"
+            instance = "$PODNAME"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      nodeSelector:
+        kubernetes.io/os: linux
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: sts-utils-dataway
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: dataway
+          image: pubrepo.guance.com/dataflux/dataway:1.30.0@sha256:5e14801baf4ab3a0effaf89c76d68897fde609c9e8659fe83c3ed3b559bd6f96
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          envFrom:
+            - configMapRef:
+                name: dataway-config
+          env:
+            - name: DW_UUID
+              valueFrom:
+                secretKeyRef:
+                  name: dataway-auth
+                  key: DW_UUID
+            - name: DW_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: dataway-auth
+                  key: DW_TOKEN
+          ports:
+            - name: http
+              containerPort: 9528
+            - name: metrics
+              containerPort: 9090
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              cpu: "4"
+              memory: 4Gi
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 120
+          # 如禁用 /v1/ping 或开启 disable_404page，需将此探针改为 TCP 9528。
+          readinessProbe:
+            httpGet:
+              path: /v1/ping
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          volumeMounts:
+            - name: dataway-cache
+              mountPath: /usr/local/cloudcare/dataflux/dataway/cache
+  # 缓存可能含业务数据和凭据。使用受保护的独立卷，迁移时保留原路径及 .pos 文件。
+  volumeClaimTemplates:
+    - metadata:
+        name: dataway-cache
+      spec:
+        # 默认使用集群的默认存储类。如需指定，请取消注释并替换成实际存储类名称。
+        # storageClassName: your-storage-class
+        accessModes:
+          - ReadWriteOnce
+        volumeMode: Filesystem
+        resources:
+          requests:
+            storage: 100Gi
