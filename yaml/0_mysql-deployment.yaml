@@ -5,7 +5,7 @@
 # kubectl -n middleware create secret generic mysql-auth \
 #   --from-literal=MYSQL_ROOT_PASSWORD="$(openssl rand -hex 24)" \
 #   --from-literal=MYSQL_PASSWORD="$(openssl rand -hex 24)"
-# kubectl apply -f yaml/0-mysql-deployment.yaml
+# kubectl apply -f yaml/0_mysql-deployment.yaml
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
