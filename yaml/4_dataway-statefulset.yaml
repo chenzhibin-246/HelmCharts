@@ -1,29 +1,16 @@
 # 观测云 DataWay 1.30.0 · https://docs.guance.com/deployment/dataway/
-# 新装前在管理后台新建数据网关，登记采集端可达的实际地址。在本地副本替换 stringData 中的两个占位符。
+# 新装前在管理后台新建数据网关，登记采集端可达的实际地址。在本地副本的 StatefulSet 容器 env 中填写 DW_UUID 和 DW_TOKEN。
 # 两个副本使用同一网关 UUID 和系统工作空间 Token，不能随机生成，也不要提交真实凭据。
 # 核对下游 DW_REMOTE_HOST、入口 NodePort 和存储类。默认需要两个可调度节点，每个副本独占 100Gi 卷。
 # 命名空间不存在时先执行 kubectl create namespace utils
-# 首次安装（同时创建 Secret）
+# 首次安装
 # kubectl create -f yaml/4_dataway-statefulset.yaml
 # 此清单面向新装。官网示例的 serviceName 为 dataway，本文件为 dataway-headless，旧实例不能直接原地切换。
-# 已有实例先核对原 Secret、选择器和卷模板，勿覆盖原凭据或删除缓存卷。
-# 更新本清单部署的实例时跳过 Secret，配置或凭据变化后需要在维护窗口滚动重启。
-# kubectl apply -f yaml/4_dataway-statefulset.yaml -l 'app.kubernetes.io/component!=credentials'
+# 更新前请保留原网关的 UUID、Token 和缓存卷，勿直接应用未填写的模板。
+# kubectl apply -f yaml/4_dataway-statefulset.yaml
+# 修改 env 会触发滚动更新。若只修改了 ConfigMap，请在维护窗口执行 kubectl -n utils rollout restart statefulset/dataway
 # kubectl -n utils rollout status statefulset/dataway --timeout=12m
 # 验收时检查 /v1/ping、管理后台心跳，并在目标工作空间查到带唯一标记的测试日志。
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: dataway-auth
-  namespace: utils
-  labels:
-    app: sts-utils-dataway
-    app.kubernetes.io/component: credentials
-type: Opaque
-stringData:
-  DW_UUID: "CHANGE_ME_DW_UUID"
-  DW_TOKEN: "CHANGE_ME_SYSTEM_WORKSPACE_TOKEN"
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -157,15 +144,9 @@ spec:
                 name: dataway-config
           env:
             - name: DW_UUID
-              valueFrom:
-                secretKeyRef:
-                  name: dataway-auth
-                  key: DW_UUID
+              value: "CHANGE_ME_DW_UUID"
             - name: DW_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: dataway-auth
-                  key: DW_TOKEN
+              value: "CHANGE_ME_SYSTEM_WORKSPACE_TOKEN"
           ports:
             - name: http
               containerPort: 9528
