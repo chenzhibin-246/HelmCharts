@@ -1,0 +1,125 @@
+# DataKit 2.22.0 · 基于观测云官方 Deployment 清单调整
+# https://static.guance.com/datakit-v2/datakit-deployment.yaml
+# 集中接收模式，默认 1 副本，保留官方 5 个采集器和节点本地缓存。
+# 接收地址为 dk-deploy.datakit-deployment.svc.cluster.local。
+# 现有 Operator 指向 9 号地址，切换时需要另行更新注入配置。
+# 在私有副本中填写 ENV_DATAWAY 的普通 DataWay URL 和工作空间写入 Token，勿提交真实值。
+# 仅选择一种安装方式。端口、权限和 Helm 差异见 charts/datakit-official/README.md。
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: datakit-deployment
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dk-deploy
+  namespace: datakit-deployment
+spec:
+  selector:
+    app: datakit-deployment
+  ports:
+    - name: http
+      protocol: TCP
+      port: 9529
+      targetPort: 9529
+    - name: statsd
+      protocol: UDP
+      port: 8125
+      targetPort: 8125
+    - name: otel-grpc
+      protocol: TCP
+      port: 4317
+      targetPort: 4317
+    - name: logfwd
+      protocol: TCP
+      port: 9533
+      targetPort: 9533
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: datakit
+  namespace: datakit-deployment
+  labels:
+    app: datakit-deployment
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: datakit-deployment
+  template:
+    metadata:
+      labels:
+        app: datakit-deployment
+    spec:
+      containers:
+      - name: datakit
+        image: pubrepo.guance.com/datakit/datakit:2.22.0
+        imagePullPolicy: IfNotPresent
+        workingDir: /usr/local/datakit
+        ports:
+        - name: http-port
+          containerPort: 9529
+          protocol: TCP
+        - name: statsd-port
+          containerPort: 8125
+          protocol: UDP
+        - name: otel-grpc-port
+          containerPort: 4317
+          protocol: TCP
+        - name: logfwd-port
+          containerPort: 9533
+          protocol: TCP
+        env:
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: ENV_DATAWAY
+          value: "http://dataway.utils.svc.cluster.local:9528?token=CHANGE_ME_WORKSPACE_TOKEN"
+        - name: ENV_CLUSTER_NAME_K8S
+          value: default
+        - name: ENV_GLOBAL_HOST_TAGS
+          value: host=__datakit_hostname,host_ip=__datakit_ip
+        - name: ENV_GLOBAL_ELECTION_TAGS
+          value: ""
+        - name: ENV_HTTP_LISTEN
+          value: "0.0.0.0:9529"
+        - name: ENV_DEFAULT_ENABLED_INPUTS
+          value: "statsd,opentelemetry,logfwd,dk,ddtrace"
+        - name: ENV_INPUT_OTEL_HTTP
+          value: '{"enable":true,"http_status_ok":200,"trace_api":"/otel/v1/traces","metric_api":"/otel/v1/metrics","logs_api":"/otel/v1/logs"}'
+        - name: ENV_INPUT_OTEL_GRPC
+          value: '{"addr":"0.0.0.0:4317","max_payload":16777216}'
+        resources:
+          requests:
+            cpu: "200m"
+            memory: "256Mi"
+          limits:
+            cpu: "2000m"
+            memory: "4Gi"
+        volumeMounts:
+        - name: datakit-cache
+          mountPath: /usr/local/datakit/cache
+        - name: datakit-data
+          mountPath: /usr/local/datakit/data
+      restartPolicy: Always
+      volumes:
+      - name: datakit-cache
+        hostPath:
+          path: /var/lib/datakit/cache
+          type: DirectoryOrCreate
+      - name: datakit-data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: datakit-conf
+  namespace: datakit-deployment
+data:
+  statsd.conf: |
+    # [[inputs.statsd]]
+    # ...

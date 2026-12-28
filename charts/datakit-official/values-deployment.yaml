@@ -1,0 +1,47 @@
+# 用于 charts/datakit-2.21.0.tgz，不能传给 charts/datakit/ 轻量版。
+# 官方普通 Deployment 模板仍使用特权、宿主机网络和集群 RBAC。
+# 如需原生非特权 Deployment，请选用 11 号 YAML。
+workload:
+  kind: Deployment
+  replicas: 1
+
+image:
+  tag: "2.22.0"
+  pullPolicy: IfNotPresent
+
+datakit:
+  # 仅在私有副本中替换完整 URL。该值会直接写入容器的 ENV_DATAWAY。
+  dataway_url: "http://dataway.utils.svc.cluster.local:9528?token=CHANGE_ME_WORKSPACE_TOKEN"
+  dataway_secret_enabled: false
+  dataway_secret_create: false
+  cluster_name_k8s: "default"
+  http_listen: "0.0.0.0:9529"
+  # 该字段覆盖整个列表。与配套 YAML 的采集器逐项一致。
+  default_enabled_inputs: "statsd,opentelemetry,logfwd,dk,ddtrace"
+  # DataKit 按字符串是否非空决定是否选举，布尔 false 会被模板渲染为非空字符串。
+  enabled_election: ""
+  cache:
+    mountPath: /var/lib/datakit/cache
+
+extraEnvs:
+  - name: ENV_INPUT_OTEL_HTTP
+    value: '{"enable":true,"http_status_ok":200,"trace_api":"/otel/v1/traces","metric_api":"/otel/v1/metrics","logs_api":"/otel/v1/logs"}'
+  - name: ENV_INPUT_OTEL_GRPC
+    value: '{"addr":"0.0.0.0:4317","max_payload":16777216}'
+
+resources:
+  requests:
+    cpu: "200m"
+    memory: "256Mi"
+  limits:
+    cpu: "2000m"
+    memory: "4Gi"
+
+extraVolumes:
+  - name: datakit-data
+    emptyDir: {}
+extraVolumeMounts:
+  - name: datakit-data
+    mountPath: /usr/local/datakit/data
+
+tolerations: []

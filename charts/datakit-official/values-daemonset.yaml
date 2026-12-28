@@ -1,0 +1,39 @@
+# 用于 charts/datakit-2.21.0.tgz，不能传给 charts/datakit/ 轻量版。
+# 使用节点特权和宿主机端口。与 9 号清单、10 号清单互斥。
+workload:
+  kind: DaemonSet
+
+image:
+  tag: "2.22.0"
+  pullPolicy: IfNotPresent
+
+datakit:
+  # 仅在私有副本中替换完整 URL。该值会直接写入容器的 ENV_DATAWAY。
+  dataway_url: "http://dataway.utils.svc.cluster.local:9528?token=CHANGE_ME_WORKSPACE_TOKEN"
+  dataway_secret_enabled: false
+  dataway_secret_create: false
+  cluster_name_k8s: "default"
+  http_listen: "0.0.0.0:9529"
+  # 该字段覆盖整个列表。与配套 YAML 的采集器逐项一致。
+  default_enabled_inputs: "statsd,dk,cpu,disk,diskio,mem,swap,system,hostobject,net,host_processes,container,kubernetesprometheus,ddtrace,opentelemetry"
+  enabled_election: "enable"
+
+extraEnvs:
+  - name: ENV_INPUT_CONTAINER_KSPM
+    value: "false"
+  - name: ENV_INPUT_OTEL_HTTP
+    value: '{"enable":true,"http_status_ok":200,"trace_api":"/otel/v1/traces","metric_api":"/otel/v1/metrics","logs_api":"/otel/v1/logs"}'
+  - name: ENV_INPUT_OTEL_GRPC
+    value: '{"addr":"0.0.0.0:4317","max_payload":16777216}'
+
+extraVolumes:
+  - name: container-logs
+    hostPath:
+      path: /var/lib/containerd/container_logs
+extraVolumeMounts:
+  - name: container-logs
+    mountPath: /var/lib/containerd/container_logs
+    mountPropagation: HostToContainer
+
+componentHealthLivenessProbe:
+  enabled: true
