@@ -1,5 +1,5 @@
 DataKit trace receiver: datakit-service.{{ .Release.Namespace }}.svc:9529 (DDTrace and OTLP/HTTP), :4317 (OTLP/gRPC)
 kubectl -n {{ .Release.Namespace }} rollout status daemonset/datakit
-{{- if and .Values.datakit.dataway_secret_create (contains "CHANGE_ME_" .Values.datakit.dataway_url) }}
+{{- if contains "CHANGE_ME_" .Values.datakit.dataway_url }}
 WARNING: Set datakit.dataway_url to the correct DataWay endpoint before sending any application data.
 {{- end }}

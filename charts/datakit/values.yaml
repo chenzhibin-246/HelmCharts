@@ -6,12 +6,8 @@ image:
 imagePullSecrets: []
 
 datakit:
-  # 使用普通 DataWay 和目标业务工作空间 Token，生产值仅写入本地副本。
+  # 直接写入 DaemonSet 容器的 ENV_DATAWAY。仅在受保护的本地副本中填写真实 URL。
   dataway_url: "http://dataway.utils.svc.cluster.local:9528?token=CHANGE_ME_WORKSPACE_TOKEN"
-  # 已有同名 Secret 时设为 false，Helm 将只引用它。
-  dataway_secret_create: true
-  dataway_secret_name: datakit-dataway-secret
-  dataway_secret_key: ENV_DATAWAY
   default_enabled_inputs: "ddtrace,opentelemetry"
   cluster_name_k8s: "default"
   log_level: "info"

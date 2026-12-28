@@ -10,33 +10,28 @@
 
 ## 方式一：原生 YAML
 
-新环境先创建命名空间。将 9 号文件复制到受保护的本地目录，替换 `stringData.ENV_DATAWAY` 的完整 URL。不要将填好真实凭据的文件提交到代码仓库。以下命令从仓库根目录执行，假设本地副本为 `/secure/datakit.yaml`。
+新环境先创建命名空间。将 9 号文件复制到受保护的本地目录，在 DaemonSet 的 `spec.template.spec.containers[0].env` 中直接填写 `ENV_DATAWAY`。示例地址中的占位符必须替换。不要将真实凭据提交到代码仓库。能查看 DaemonSet、Pod 或 Helm 发布记录的人可能读到该值。
+
+```yaml
+- name: ENV_DATAWAY
+  value: "http://dataway.utils.svc.cluster.local:9528?token=CHANGE_ME_WORKSPACE_TOKEN"
+```
+
+首次安装和更新都使用填写后的文件。已有命名空间时跳过第一行。
 
 ```bash
 kubectl create namespace datakit
-kubectl create -f /secure/datakit.yaml
+kubectl apply -f /secure/datakit.yaml
 kubectl -n datakit rollout status daemonset/datakit --timeout=10m
 ```
 
-已有 Secret 的环境更新工作负载时，跳过凭据。
+**从旧版迁移或切换正式 DataWay** 时先核实完整 URL。不要使用旧版的凭据标签过滤命令。改动 `ENV_DATAWAY` 后应用清单会自动滚动更新 DataKit，无需重启 Operator 或业务 Pod。确认新 Pod 已经使用直接配置并正常接收后，再清理已不被使用的旧凭据资源。
 
-```bash
-kubectl apply -f yaml/9_datakit-daemonset.yaml -l 'app.kubernetes.io/component!=credentials'
-```
-
-**待配置环境切换正式 DataWay**：把 `/secure/datakit.yaml` 中的完整地址换成已注册可达的普通网关地址和目标工作空间 Token，确认不含 `null-transport`、测试地址和占位符。只更新 Secret 后滚动重启 DataKit，Operator 和业务 Pod 无需因该项配置重启。
-
-```bash
-kubectl apply -f /secure/datakit.yaml -l 'app.kubernetes.io/component=credentials'
-kubectl -n datakit rollout restart daemonset/datakit
-kubectl -n datakit rollout status daemonset/datakit --timeout=10m
-```
-
-若测试环境配置了本地空传输，切换前的 Trace 不会入库，也不会事后补发。切换后用新的业务请求验证目标 APM。
+从本地空传输切换到真实网关时，完整替换 URL，移除 `null-transport`、测试地址和占位符。切换前的 Trace 不会入库，也不会事后补发。切换后用新的业务请求验证目标 APM。
 
 ## 方式二：本目录 Helm Chart
 
-在本地私有 values 文件中填写 `datakit.dataway_url`。也可设置 `datakit.dataway_secret_create: false` 引用预先配置的 Secret，使用 `datakit.dataway_secret_name`、`datakit.dataway_secret_key` 指定名称和键。使用外部 Secret 时更新后需重启 DaemonSet。
+在本地私有 values 文件中填写 `datakit.dataway_url`，直接渲染为 `ENV_DATAWAY`。从旧 Chart 升级前，必须在 values 中显式提供原有的完整 URL 并备份凭据。新版不再读取原凭据资源，Helm 升级时可能清理旧版本管理的资源。
 
 ```bash
 helm lint --strict ./charts/datakit -f /secure/datakit-values.yaml

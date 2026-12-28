@@ -1,23 +1,11 @@
 # DataKit 2.22.0 · DDTrace 和 OpenTelemetry 链路接收专用 DaemonSet。
-# 先创建 datakit 命名空间，在本地副本中将下方 URL 改为普通 DataWay 地址和业务工作空间写入 Token。
-# 不要使用 RUM Client Token 或 DataWay 网关管理凭据，不要提交真实密钥。
+# 在本地副本的容器 env 中填写 ENV_DATAWAY，使用普通 DataWay 地址和目标业务工作空间的写入 Token。
+# 不要使用 RUM Client Token 或网关管理凭据。能查看 Pod 或 DaemonSet 的人可见该值，勿提交真实 Token。
 # kubectl create namespace datakit
-# kubectl create -f yaml/9_datakit-daemonset.yaml
-# 已配置凭据的环境更新时跳过 Secret；变更 ENV_DATAWAY 后滚动重启 DaemonSet。
-# kubectl apply -f yaml/9_datakit-daemonset.yaml -l 'app.kubernetes.io/component!=credentials'
+# 新装和更新前都要确认已填入正确的完整地址。修改 ENV_DATAWAY 后应用清单会自动滚动更新。
+# kubectl apply -f yaml/9_datakit-daemonset.yaml
 # kubectl -n datakit rollout status daemonset/datakit --timeout=10m
 # 探针由独立的 DataKit Operator 注入。双协议配置及验证方法见 charts/datakit/README.md。
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: datakit-dataway-secret
-  namespace: datakit
-  labels:
-    app.kubernetes.io/component: credentials
-type: Opaque
-stringData:
-  ENV_DATAWAY: "http://dataway.utils.svc.cluster.local:9528?token=CHANGE_ME_WORKSPACE_TOKEN"
 ---
 apiVersion: v1
 kind: Service
@@ -100,10 +88,7 @@ spec:
             - name: ENV_CLUSTER_NAME_K8S
               value: "default"
             - name: ENV_DATAWAY
-              valueFrom:
-                secretKeyRef:
-                  name: datakit-dataway-secret
-                  key: ENV_DATAWAY
+              value: "http://dataway.utils.svc.cluster.local:9528?token=CHANGE_ME_WORKSPACE_TOKEN"
             - name: ENV_DEFAULT_ENABLED_INPUTS
               value: "ddtrace,opentelemetry"
             # DDTrace 和 OTLP/HTTP 共用 9529；OTel 探针的基础地址为 http://datakit-service.datakit.svc.cluster.local:9529/otel。

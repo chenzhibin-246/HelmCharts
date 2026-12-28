@@ -1,3 +1,7 @@
+{{- $dataway := required "datakit.dataway_url is required" (.Values.datakit.dataway_url | default "" | trim) -}}
+{{- if and .Release.IsUpgrade (contains "CHANGE_ME_" $dataway) -}}
+{{- fail "Set datakit.dataway_url to the complete DataWay URL before upgrading" -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -20,9 +24,6 @@ spec:
         app: daemonset-datakit
       annotations:
         admission.datakit/enabled: "false"
-        {{- if .Values.datakit.dataway_secret_create }}
-        checksum/dataway: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum | quote }}
-        {{- end }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -64,10 +65,7 @@ spec:
             - name: ENV_CLUSTER_NAME_K8S
               value: {{ .Values.datakit.cluster_name_k8s | quote }}
             - name: ENV_DATAWAY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ required "datakit.dataway_secret_name is required" .Values.datakit.dataway_secret_name | quote }}
-                  key: {{ required "datakit.dataway_secret_key is required" .Values.datakit.dataway_secret_key | quote }}
+              value: {{ $dataway | quote }}
             - name: ENV_DEFAULT_ENABLED_INPUTS
               value: {{ .Values.datakit.default_enabled_inputs | quote }}
             # DDTrace 和 OTLP/HTTP 共用 9529；OTel 探针的基础地址为 http://datakit-service.datakit.svc.cluster.local:9529/otel。
