@@ -1,0 +1,182 @@
+# 观测云 Redis 6.2.20 单实例：https://docs.guance.com/deployment/infra-redis/
+# 新装前确认集群有默认 StorageClass，或在卷模板中指定存储类，或预留无类 PV 给 middleware/data-redis-0。
+# 已有 Deployment 时先备份并迁移数据，避免两个工作负载共用服务入口。
+# 首次安装时创建命名空间和密码（已有时跳过）。密码使用不带换行的字母、数字、下划线或短横线。
+# kubectl create namespace middleware
+# openssl rand -hex 24 | tr -d '\n' | kubectl -n middleware create secret generic redis-auth --from-file=redis-password=/dev/stdin
+# kubectl apply -f yaml/1_redis-statefulset.yaml
+# kubectl -n middleware rollout status statefulset/redis --timeout=12m
+# 客户端使用 redis.middleware:6379 和 redis-auth 中的 redis-password。仅集群内访问，兼容普通 Redis AUTH，不启用 TLS。
+# 修改配置或轮换密码后须协调客户端，并在维护窗口重启 StatefulSet。
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: redis-config
+  namespace: middleware
+  labels:
+    app: redis
+data:
+  redis.conf: |
+    port 6379
+    protected-mode yes
+    timeout 300
+    tcp-keepalive 300
+    dir /data
+    appendonly yes
+    appendfsync everysec
+    # 给持久化重写、内存碎片和客户端缓冲区留出余量。达到上限时拒绝新增数据，避免淘汰队列和锁。
+    maxmemory 2gb
+    maxmemory-policy noeviction
+  health.sh: |
+    set -eu
+    REDISCLI_AUTH="$(cat /run/secrets/redis/redis-password)"
+    export REDISCLI_AUTH
+    test "$(redis-cli -h 127.0.0.1 -p 6379 --raw PING)" = PONG
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-headless
+  namespace: middleware
+  labels:
+    app: redis
+spec:
+  clusterIP: None
+  selector:
+    app: redis
+    app.kubernetes.io/instance: redis-single
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: middleware
+  labels:
+    app: redis
+spec:
+  type: ClusterIP
+  selector:
+    app: redis
+    app.kubernetes.io/instance: redis-single
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis
+  namespace: middleware
+  labels:
+    app: redis
+spec:
+  serviceName: redis-headless
+  # 无复制或自动故障转移，不能通过增加副本数扩容。
+  replicas: 1
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app: redis
+      app.kubernetes.io/instance: redis-single
+  template:
+    metadata:
+      labels:
+        app: redis
+        app.kubernetes.io/instance: redis-single
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: redis
+          # 观测云仓库的 amd64/arm64 双架构镜像。
+          image: pubrepo.guance.com/base/redis:6.2.20@sha256:b1e5ba1465f9cf65b29c5870cfa8dd6e1c069aa0cf77040681c48a9ff144f5d8
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          # 通过标准输入补充认证配置，避免密码出现在 ConfigMap 或进程参数中。
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              password="$(cat /run/secrets/redis/redis-password)"
+              case "$password" in
+                ''|*[!A-Za-z0-9_-]*) echo "Invalid redis-password format" >&2; exit 1 ;;
+              esac
+              exec redis-server /usr/local/etc/redis/redis.conf - <<EOF
+              requirepass "$password"
+              EOF
+          ports:
+            - name: redis
+              containerPort: 6379
+          resources:
+            requests:
+              cpu: 250m
+              memory: 1Gi
+            limits:
+              cpu: "4"
+              memory: 4Gi
+          startupProbe:
+            exec:
+              command: ["/bin/sh", "/usr/local/etc/redis/health.sh"]
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 120
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "/usr/local/etc/redis/health.sh"]
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: ["/bin/sh", "/usr/local/etc/redis/health.sh"]
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: config
+              mountPath: /usr/local/etc/redis
+              readOnly: true
+            - name: credentials
+              mountPath: /run/secrets/redis/redis-password
+              subPath: redis-password
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: redis-config
+        - name: credentials
+          secret:
+            secretName: redis-auth
+            defaultMode: 0440
+            items:
+              - key: redis-password
+                path: redis-password
+  # 默认保留 data-redis-0。持久化不替代异机备份。
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        # storageClassName: standard-nfs-storage
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 10Gi
