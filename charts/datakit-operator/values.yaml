@@ -13,7 +13,7 @@ image:
   ## @param tag - string - required
   ## Define the Cluster-Agent version to use.
   #
-  tag: v1.10.4
+  tag: v1.10.5
 
   ## @param pullPolicy - string - optional
   ## The Kubernetes [imagePullPolicy][] value

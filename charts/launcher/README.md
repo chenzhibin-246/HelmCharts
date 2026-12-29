@@ -2,7 +2,7 @@
 
 此 Chart 安装用于部署、升级观测云的 Launcher Web 服务。完成安装后，管理员还需在 Launcher 中选择要部署的产品和组件。安装本 Chart 不会自动安装整套观测云。
 
-基于[官方 Launcher Chart 1.145.243](https://pubrepo.guance.com/chartrepo/launcher/charts/launcher-1.145.243.tgz) 调整。镜像版本为 `launcher-d2f32dd-1796279814`。上游包的 SHA-256 记录在 [Chart.yaml](Chart.yaml) 中。参见[观测云安装文档](https://docs.guance.com/deployment/launcher-install/)。
+基于[官方 Launcher Chart 1.147.245](https://pubrepo.guance.com/chartrepo/launcher/charts/launcher-1.147.245.tgz) 调整。镜像版本为 `launcher-580cfde-1797999595`。上游包的 SHA-256 记录在 [Chart.yaml](Chart.yaml) 中。参见[观测云安装文档](https://docs.guance.com/deployment/launcher-install/)。
 
 ## 一个文件设置入口和密码
 

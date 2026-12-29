@@ -2,8 +2,8 @@ apiVersion: v2
 name: launcher
 type: application
 description: Guance Launcher for installing and upgrading a private Guance deployment
-version: 1.145.243+helmcharts.3
-appVersion: "launcher-d2f32dd-1796279814"
+version: 1.147.245+helmcharts.3
+appVersion: "launcher-580cfde-1797999595"
 kubeVersion: ">=1.23.0-0"
 home: https://docs.guance.com/deployment/launcher-install/
 icon: https://static.guance.com/dataflux-icon/guance.ico
@@ -11,5 +11,5 @@ sources:
   - https://pubrepo.guance.com/chartrepo/launcher
 annotations:
   catalog.cattle.io/release-name: launcher
-  helmcharts.guance/upstream-version: "1.145.243"
-  helmcharts.guance/upstream-sha256: "56662541bc979ef050f817f68d11fdae0e29ad1559273a0ec4792bf3553704bd"
+  helmcharts.guance/upstream-version: "1.147.245"
+  helmcharts.guance/upstream-sha256: "5d8ef6aad400a1c4a94579b1d96f6c0a6a74777b412e92f5341e69080d17873c"

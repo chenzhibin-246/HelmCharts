@@ -109,6 +109,6 @@ DDTrace 应出现 `datakit-lib-init`，OpenTelemetry 应出现 `datakit-otel-lib
 
 ## 上游版本
 
-- 为兼容 Helm 4 严格校验，仓库中的 Chart 版本号使用 `1.10.4`。默认镜像标签和 `appVersion` 仍为 `v1.10.4`。
+- 为兼容 Helm 4 严格校验，仓库中的 Chart 版本号使用 `1.10.5`。默认镜像标签和 `appVersion` 仍为 `v1.10.5`。
 - 两份原生文件以 [官方 YAML](https://static.guance.com/datakit-operator/datakit-operator.yaml) v1.10.5 为基础，保留配套 Webhook、CA、Service 和 RBAC，调整探针规则、镜像拉取策略和用于区分两套部署的 Pod 模板注解。
-- 本目录以[官方 Helm v1.10.4](https://pubrepo.guance.com/chartrepo/datakit-operator/charts/datakit-operator-v1.10.4.tgz) 为基础，包含对应原始模板及两份附加 values。[发布索引](https://pubrepo.guance.com/chartrepo/datakit-operator/index.yaml) 的官方压缩包 SHA-256 为 `0dcb1655334e48a7d4e0e1c117dc34bc5de4241b555e8523ac9d4b10a8325e23`。此值只对应下载的上游包。
+- 本目录以[官方 Helm v1.10.5](https://pubrepo.guance.com/chartrepo/datakit-operator/charts/datakit-operator-v1.10.5.tgz) 为基础，包含对应原始模板及两份附加 values。[发布索引](https://pubrepo.guance.com/chartrepo/datakit-operator/index.yaml) 的官方压缩包 SHA-256 为 `c8d607a732523e26e5bef5cfeef8917759fcc893ea7523d0670f809bb15bea61`。此值只对应下载的上游包。
