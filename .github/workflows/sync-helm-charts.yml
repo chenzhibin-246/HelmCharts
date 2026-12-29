@@ -53,29 +53,48 @@ jobs:
           python -B -m unittest discover -s scripts/helm-sync -v
           (cd scripts/helm-sync && bash test-publish.sh)
 
-      - name: Compare official packages and validate both variants
+      - name: Verify releases, expand sources and merge custom charts
         id: check
         env:
           CHART: ${{ inputs.chart || 'all' }}
         run: |
-          python -B scripts/helm-sync/sync.py --chart "$CHART" --output "$RUNNER_TEMP/result"
-          git diff --exit-code -- charts/
-          test -z "$(git status --porcelain --untracked-files=all -- charts/)"
+          out="$RUNNER_TEMP/result"
+          python -B scripts/helm-sync/sync.py --chart "$CHART" --output "$out" || test -s "$out/failures.txt"
+          test -s "$out/upstream.md"
+          test -s "$out/charts.md"
+          test -z "$(git status --porcelain --untracked-files=all -- charts/ upstream/)"
 
-      - name: Summarize results
-        if: always() && steps.check.outcome != 'skipped'
+      - name: Summarize both reviews
+        if: always() && steps.check.outcome == 'success'
         run: cat "$RUNNER_TEMP/result/report.md" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload report and verified candidates
-        if: always() && steps.check.outcome != 'skipped'
+      - name: Upload reports and official sources
+        if: always() && steps.check.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: helm-upstream-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/result/
+          name: helm-reviews-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/result/*.md
+            ${{ runner.temp }}/result/upstream/
+          include-hidden-files: true
           retention-days: 14
 
-      - name: Open or refresh review PR
-        if: success() && !inputs.dry_run
+      - name: Open or refresh official package and source PR
+        if: ${{ !cancelled() && steps.check.outcome == 'success' && !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/helm-sync/publish.sh "$RUNNER_TEMP/result"
+        run: bash scripts/helm-sync/publish.sh "$RUNNER_TEMP/result" upstream
+
+      - name: Open or refresh customized chart PR
+        if: ${{ !cancelled() && steps.check.outcome == 'success' && !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/helm-sync/publish.sh "$RUNNER_TEMP/result" charts
+
+      - name: Flag failed checks after publishing independent valid candidates
+        if: always() && steps.check.outcome == 'success'
+        run: |
+          if test -s "$RUNNER_TEMP/result/failures.txt"; then
+            cat "$RUNNER_TEMP/result/failures.txt"
+            exit 1
+          fi

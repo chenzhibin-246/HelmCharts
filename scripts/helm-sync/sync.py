@@ -13,6 +13,7 @@ from pathlib import Path
 import yaml
 
 import upstream
+from merge_chart import Conflict, PREFIX, merge
 
 ROOT = Path(__file__).resolve().parents[2]
 CHARTS = ("guancedb", "datakit-operator", "launcher", "rustfs")
@@ -42,7 +43,7 @@ def sha(data):
 
 
 def inventory(path, name, tag):
-    """Hash files in memory. Never extract upstream paths to the working tree."""
+    """Validate every path and type before writing a single file in staging."""
     files = {}
     total = 0
     with tarfile.open(path, "r:gz") as archive:
@@ -54,13 +55,13 @@ def inventory(path, name, tag):
                 continue
             prefix, _, relative = entry.name.partition("/")
             if (not entry.isfile() or prefix != name or not relative
-                    or any(s in ("", ".", "..") for s in relative.split("/"))
+                    or any(not re.fullmatch(r"[A-Za-z0-9_.+-]+", s) or s.endswith(".")
+                           or s.lower() in (".git", ".gitattributes", ".gitmodules") for s in relative.split("/"))
                     or "\\" in relative):
                 raise ValueError("Unexpected chart member")
             data = archive.extractfile(entry).read()
-            digest = sha(data)
             # GuanceDB ships identical copies of some vendored ScopeDB files.
-            if files.setdefault(relative, digest) != digest:
+            if files.setdefault(relative, data) != data:
                 raise ValueError("Conflicting duplicate chart members")
             if relative == "Chart.yaml":
                 meta = yaml.safe_load(data)
@@ -105,74 +106,161 @@ def validate(name, chart, label, values):
     return warnings
 
 
+def read_tree(directory):
+    result = {}
+    for path in directory.rglob("*"):
+        if path.is_symlink():
+            raise ValueError("Symlink in chart directory")
+        if path.is_file():
+            result[path.relative_to(directory).as_posix()] = path.read_bytes()
+    return result
+
+
+def write_tree(directory, files):
+    directory.mkdir(parents=True)
+    for path, data in files.items():
+        file = directory / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+
+
+def baseline(source, tag, digest, available, work):
+    """Resolve only the exact pinned bytes, even if the upstream PR merged first."""
+    name = source["chart"]
+    number(tag)
+    if not digest or not re.fullmatch("[a-f0-9]{64}", digest):
+        raise Conflict("定制基准缺少固定摘要")
+    rel = f"upstream/{name}/{name}-{tag}.tgz"
+    package = work / f"base-{name}.tgz"
+    if (ROOT / rel).is_file():
+        package.write_bytes((ROOT / rel).read_bytes())
+    else:
+        history = subprocess.check_output(
+            ["git", "log", "-1", "--diff-filter=AM", "--format=%H", "HEAD", "--", rel],
+            cwd=ROOT, text=True).strip()
+        if history:
+            package.write_bytes(subprocess.check_output(["git", "show", f"{history}:{rel}"], cwd=ROOT))
+        elif source["type"] == "helm":
+            # Initial downstream bases predate the archive. Mirrors can serve different
+            # bytes for the same tag. Accept only the exact pre-pinned SHA, never latest.
+            filename = f"{name}-{tag}.tgz"
+            path = filename if name == "rustfs" else "charts/" + filename
+            url = source["repository"].rstrip("/") + "/" + path
+            run = subprocess.run(["curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir",
+                                  "=https", "--max-filesize", "33554432", "--connect-timeout", "10",
+                                  "--max-time", "30", "--retry", "1", "-o", str(package), url],
+                                 capture_output=True, timeout=80)
+            if run.returncode or sha(package.read_bytes()) != digest:
+                if tag not in available:
+                    raise Conflict("无法验证原始基准包")
+                upstream.fetch(source, available[tag], package)
+        else:
+            raise Conflict("找不到已核实版本的历史包")
+    if sha(package.read_bytes()) != digest:
+        raise Conflict("定制基准摘要不符")
+    return inventory(package, name, tag)
+
+
+def profiles(name, directory):
+    values = {"values.yaml": []}
+    for f in sorted(directory.glob("values-*.yaml")) + sorted(directory.glob("examples/values-*.yaml")):
+        values[f.name] = [f]
+    if name == "guancedb":
+        values["logs + node22"] = [directory / "values-logs.yaml", directory / "values-node22.yaml"]
+    return values
+
+
 def snapshot(source, work, output, notes):
     name = source["chart"]
-    local = ROOT / "charts" / name
-    custom_version = str(yaml.safe_load((local / "Chart.yaml").read_bytes())["version"])
     previous = ROOT / "upstream" / name
-    record = previous / "source.json"
-    old = json.loads(record.read_text()) if record.exists() else None
-    base = old["version"] if old else source["baseline"]
+    old = json.loads((previous / "source.json").read_bytes())
+    base = old["version"]
+    number(base)
+    prior = previous / f"{name}-{base}.tgz"
+    if old["chart"] != name or sha(prior.read_bytes()) != old["sha256"]:
+        raise ValueError("Repository snapshot integrity failure")
+    prior_files = inventory(prior, name, base)
     available = upstream.versions(source)
     tag, latest = select(available, base)
     if number(latest)[0] > number(base)[0]:
         notes.append(f"- 检测到跨主版本 {latest}，仅提醒。")
     package = work / f"{name}-{tag}.tgz"
     digest = upstream.fetch(source, available[tag], package)
+    if number(base) == number(tag) and digest != old["sha256"]:
+        raise ValueError("Same version republished with a different SHA-256")
     count = len(available[tag].get("digests", ()))
     if count > 1:
-        notes.append(f"- 官方索引为同一版本和地址列出 {count} 个不同摘要，下载包精确匹配其中一条。")
-    new_files = inventory(package, name, tag)
-    notes.append(f"- 官方包 {package.name}，SHA-256 {digest}")
-    if old:
-        prior = previous / f"{name}-{base}.tgz"
-        if old["chart"] != name or sha(prior.read_bytes()) != old["sha256"]:
-            raise ValueError("Repository snapshot integrity failure")
-        old_files = inventory(prior, name, base)
-    else:
-        old_files = None
-    if number(base) == number(tag):
-        expected = old["sha256"] if old else source.get("baseline_sha256")
-        if expected and digest != expected:
-            raise ValueError("Same version republished with a different SHA-256")
-    elif old_files is None:
-        try:
-            baseline = work / f"base-{name}.tgz"
-            base_sha = upstream.fetch(source, available[base], baseline)
-            if source.get("baseline_sha256", base_sha) != base_sha:
-                raise ValueError("Baseline SHA-256 changed")
-            old_files = inventory(baseline, name, base)
-        except (KeyError, ValueError, RuntimeError, tarfile.TarError):
-            notes.append(f"- 旧版 {base} 无法获取或校验，已跳过官方版本间对比。以下保留与定制目录的对比。")
-    values = {"values.yaml": []}
-    for value in sorted(local.glob("values-*.yaml")) + sorted(local.glob("examples/values-*.yaml")):
-        values[value.name] = [value]
-    if name == "guancedb":
-        values["logs + node22"] = [local / "values-logs.yaml", local / "values-node22.yaml"]
-    warnings = validate(name, local, "定制版", values)
-    warnings.update(validate(name, package, "官方包", values))
-    checks = f"两版各 {len(values)} 组通过"
-    if warnings:
-        checks += "，lint 有警告"
-        notes.extend("- " + warning for warning in sorted(warnings))
-    notes.append("- 渲染配置为 " + "、".join(values))
-    if old_files is not None and base != tag:
-        notes += difference(f"官方 {base} → 官方 {tag}", old_files, new_files)
-    local_files = {str(p.relative_to(local)): sha(p.read_bytes())
-                   for p in local.rglob("*") if p.is_file() and not p.is_symlink()}
-    notes += difference(f"定制目录 → 官方 {tag}（仅供对照）", local_files, new_files)
-    status = "已同步"
-    if not old or number(tag) > number(base):
-        status = "首次收录" if not old else "更新"
-        target = output / "upstream" / name
-        target.mkdir(parents=True)
-        metadata = {k: source[k] for k in ("chart", "type", "repository")}
+        notes.append(f"- 同版本同地址存在 {count} 条官方摘要，下载包已匹配其中一条。")
+    files = inventory(package, name, tag)
+    notes.append(f"- {package.name}，SHA-256 {digest}")
+    options = profiles(name, ROOT / "charts" / name)
+    warnings = validate(name, package, "官方包", options)
+    notes.extend("- " + warning for warning in sorted(warnings))
+    metadata = dict(old)
+    if number(tag) > number(base):
         metadata.update(version=tag, sha256=digest)
         if source["type"] == "oci":
             metadata["manifest"] = available[tag]["manifest"]
+        notes += difference(f"官方 {base} → {tag}", prior_files, files)
+    status = "已同步"
+    # A previously archived version still needs its initial source/ tree.
+    extracted = read_tree(previous / "source")
+    if extracted and extracted != prior_files:
+        raise ValueError("Existing source differs from the archived package")
+    if not extracted or number(tag) > number(base):
+        status = "补齐官方源码" if number(tag) == number(base) else "更新原包和源码"
+        target = work / "official" / name
+        write_tree(target / "source", files)
         (target / "source.json").write_text(json.dumps(metadata, indent=2) + "\n")
-        package.replace(target / package.name)
-    return f"| {name} | {custom_version} | {base} | {tag} | {checks} | {status} |"
+        (target / package.name).write_bytes(package.read_bytes())
+        (output / "upstream").mkdir(exist_ok=True)
+        target.rename(output / "upstream" / name)
+    row = f"| {name} | {base} | {tag} | {len(files)} | {len(options)} 组通过 | {status} |"
+    return row, (metadata, files, available)
+
+
+def upgrade(source, snapshot_data, work, output, notes):
+    meta, new, available = snapshot_data
+    name = source["chart"]
+    directory = ROOT / "charts" / name
+    local = read_tree(directory)
+    current = yaml.safe_load(local["Chart.yaml"])
+    annotations = current.get("annotations", {})
+    old_tag = annotations.get(PREFIX + "version", source["baseline"])
+    pinned = annotations.get(PREFIX + "sha256")
+    if old_tag == source["baseline"] and not pinned:
+        pinned = source.get("baseline_sha256")
+    tag = meta["version"]
+    if number(old_tag)[0] != number(tag)[0] or number(old_tag) > number(tag):
+        raise Conflict("跨主版本或回退，需人工审核")
+    before = current["version"]
+    if number(tag) == number(old_tag):
+        if pinned != meta["sha256"]:
+            raise Conflict("同版本摘要与定制基准不符")
+        if annotations.get(PREFIX + "oci-digest", meta.get("manifest")) != meta.get("manifest"):
+            raise Conflict("OCI 清单摘要与基准不符")
+        options = profiles(name, directory)
+        warnings = validate(name, directory, "定制版", options)
+        after, status = before, "基准已同步，保留定制源码"
+    else:
+        original = baseline(source, old_tag, pinned, available, work)
+        result = merge(name, original, local, new, old_tag, tag, pinned, meta["sha256"], meta.get("manifest"))
+        target = work / "merged" / name
+        write_tree(target, result)
+        options = profiles(name, target)
+        warnings = validate(name, target, "合并版", options)
+        after, status = yaml.safe_load(result["Chart.yaml"])["version"], "待审核"
+        notes.append(f"- 已校验官方基准 {old_tag} → {tag}，目标包 SHA-256 {meta['sha256']}")
+        notes += difference("定制源码变化", local, result)
+        removed = sorted(local.keys() - result.keys())
+        if removed:
+            (output / "deletions").mkdir(exist_ok=True)
+            (output / "deletions" / f"{name}.json").write_text(json.dumps(removed))
+        (output / "charts").mkdir(exist_ok=True)
+        target.rename(output / "charts" / name)
+    notes.append("- 渲染配置为 " + "、".join(options))
+    notes.extend("- " + warning for warning in sorted(warnings))
+    return f"| {name} | {before} | {after} | {len(options)} 组通过 | {status} |"
 
 
 def main():
@@ -189,29 +277,49 @@ def main():
     config = yaml.safe_load((ROOT / "config/chart-sources.yaml").read_bytes())
     if set(config) != set(CHARTS):
         parser.error("Unexpected chart configuration")
-    rows = ["## 官方 Helm Chart 同步检查", "",
-            "只收录 upstream/ 下的官方原包。定制目录保持原样，未部署到集群。", "",
-            "| Chart | 定制版本 | 上次收录或基准 | 候选版本 | lint 与 template | 结果 |",
-            "| --- | --- | --- | --- | --- | --- |"]
-    details = ["", "文件差异中 + 表示新增，- 表示删除，~ 表示内容变化。仅列出文件名。"]
-    failed = False
+    official = ["## 官方包与解压源码", "", "仅更新 upstream/，按文件与原包比对。", "",
+                "| Chart | 原包版本 | 官方版本 | 源码文件 | lint 与 template | 结果 |",
+                "| --- | --- | --- | --- | --- | --- |"]
+    custom = ["## 定制源码升级", "", "仅更新 charts/。发生冲突的组件整体跳过。", "",
+              "| Chart | 当前版本 | 候选版本 | lint 与 template | 结果 |",
+              "| --- | --- | --- | --- | --- |"]
+    details = {"upstream": [], "charts": []}
+    problems = []
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         for name in CHARTS if args.chart == "all" else [args.chart]:
-            print(f"Checking {name}", flush=True)
-            details += ["", f"### {name}", ""]
+            source = dict(config[name], chart=name)
+            for values in details.values():
+                values.extend(["", f"### {name}", ""])
+            kind = "upstream"
             try:
-                row = snapshot(dict(config[name], chart=name), Path(tmp), out, details)
+                row, data = snapshot(source, Path(tmp), out, details[kind])
+                official.append(row)
+                print(row, flush=True)
+                kind = "charts"
+                row = upgrade(source, data, Path(tmp), out, details[kind])
+                custom.append(row)
+                print(row, flush=True)
             except Exception as error:
-                failed = True
-                msg = str(error) if type(error) in (ValueError, RuntimeError) else type(error).__name__
-                msg = re.sub(r"[^a-zA-Z0-9\u4e00-\u9fff .,/_-]", "_", msg)[:160]
-                print(f"{name} failed: {msg}", flush=True)
-                details.append(f"- 检查失败，{msg}")
-                row = f"| {name} | — | — | — | 检查失败 | 未发布 |"
-            rows.append(row)
-            print(row, flush=True)
-    (out / "report.md").write_text("\n".join(rows + details) + "\n")
-    return int(failed)
+                msg = str(error) if type(error) in (Conflict, ValueError, RuntimeError) else type(error).__name__
+                msg = re.sub(r"[^a-zA-Z0-9\u4e00-\u9fff .,/_+()、，-]", "_", msg)[:1800]
+                details[kind].append(f"- 已阻止 {name} 的变更，{msg}")
+                print(f"::warning::{kind}/{name} {msg}", flush=True)
+                if kind == "upstream":
+                    official.append(f"| {name} | — | — | — | — | 未通过校验 |")
+                status = "合并冲突" if isinstance(error, Conflict) else "验证失败"
+                custom.append(f"| {name} | — | — | — | {status}，已跳过 |")
+                if not isinstance(error, Conflict):
+                    problems.append(f"{kind}/{name}")
+    reports = []
+    for kind, rows in (("upstream", official), ("charts", custom)):
+        report = "\n".join(rows + details[kind]) + "\n"
+        (out / f"{kind}.md").write_text(report)
+        reports.append(report)
+    (out / "report.md").write_text("\n".join(reports))
+    # Verified components can still be proposed when an unrelated component fails.
+    if problems:
+        (out / "failures.txt").write_text("\n".join(problems) + "\n")
+    return int(bool(problems))
 
 
 if __name__ == "__main__":

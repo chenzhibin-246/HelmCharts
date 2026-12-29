@@ -1,30 +1,37 @@
 # HelmCharts
 此仓库主要是用来配置或改造helm chart包。
 
-## 官方 Helm 包同步
+## 官方原包与定制源码同步
 
-[运行同步或查看报告](https://github.com/chenzhibin-246/HelmCharts/actions/workflows/sync-helm-charts.yml) · [上游源和定制基准](config/chart-sources.yaml)
+[手动运行和检查报告](https://github.com/chenzhibin-246/HelmCharts/actions/workflows/sync-helm-charts.yml) · [上游与初始基准](config/chart-sources.yaml) · [查看待审核的 PR](https://github.com/chenzhibin-246/HelmCharts/pulls)
 
-每天北京时间 03:17 从 `main` 检查以下四个组件。手动运行请选择 `main`，在 `Chart` 中选择 `all` 或单个组件。勾选 `Report only` 只生成报告与校验过的候选包。默认提交到独立分支，创建或更新同一个待审 PR。工作流不会批准、合并 PR 或连接 Kubernetes 集群。
+每天北京时间 03:17 检查四个组件。手动运行选择 `main`，选择 `all` 或一个组件。默认尝试创建或更新两类独立 PR，勾选 `Report only` 仅作检查。工作流不会批准、合并 PR 或部署到集群。
 
-| Chart | 官方来源 | 渲染时额外验证的仓库配置 |
+| 组件 | 官方来源 | 除默认参数外的渲染测试 |
 | --- | --- | --- |
 | guancedb | `oci://pubrepo.guance.com/guancedb/guancedb` | logs、metrics、node22、logs + node22 |
 | datakit-operator | [Helm 索引](https://pubrepo.guance.com/chartrepo/datakit-operator/index.yaml) | DDTrace、OpenTelemetry |
 | launcher | [Helm 索引](https://pubrepo.guance.com/chartrepo/launcher/index.yaml) | examples/values-local.yaml |
 | rustfs | [Helm 索引](https://charts.rustfs.com/index.yaml) | NFS、单节点 |
 
-### 审核同步 PR
+### 两类 PR 分开审核
 
-- **只会更新 `upstream/<chart>/`**。每个目录保留一个带版本的官方 `.tgz` 和记录来源、版本、SHA-256 的 `source.json`。历史版本可从 Git 找回。合并只归档上游包，定制的 `charts/`、镜像、values、独立 YAML 和交付包均保持不变。
-- 初次运行按配置中的官方基准查找同主版本的最新稳定版。后续对照已合并的原包。遇到跨主版本仅报告，预发布版跳过。不要在机器人分支手工提交，二次开发请另开分支，完成适配后更新基准。
-- 审核 PR 的文件差异清单。首次若旧包已下架或摘要无法验证，则只展示候选包与定制目录的差异。不会把未经校验的旧包当作可信基准。Operator 上游版本可能带 `v`，原包保留该格式，Helm 4 的版本警告会在报告里标出。
-- 同时对官方包和定制目录执行 Helm 4.3.3 的 `lint` 和 `template`。除分开渲染外，GuanceDB 还验证 logs 与 node22 的组合。RustFS 使用占位的已有 Secret 名称。检查不包含在线升级、数据迁移或集群验收。报告与候选包在 Actions 中保留 14 天。
-- 候选包摘要错误、降级、同版换包、渲染失败或人工修改待审分支时会阻止发布。检查失败请看运行摘要并修复后重试。需要在 Actions 的 General 设置中允许创建 PR，令牌默认权限可保持只读。
+1. **官方包和源码**（`automation/helm-upstream-*`）仅更新 `upstream/<组件>/`。保留版本化的 `.tgz` 及 `source.json`，将包内文件逐一校验并展开到 `source/`。以前只有压缩包的组件会在首次运行时补齐源码。这里由机器人维护，请把定制改动放在 `charts/`。
+2. **定制源码**（`automation/helm-charts-*`）仅更新 `charts/<组件>/`。对比旧版官方文件、当前定制文件和新版官方文件。即使前一个 PR 已经合并，也会单独检查尚未升级的定制版本。保留本地独有文件、附加 values、凭据配置和 Helm 版本后缀。检查 PR 中模板、镜像、存储和权限的变化后再合并。
+
+建议先审官方 PR，再审定制 PR。每类最多保留一个同步 PR，没有内容变化时不重复提交。不要在机器人分支手工提交。只合并官方 PR 不会更新部署目录。发布脚本会拒绝改动 `packages/`、`yaml/`、`bitnami/` 等白名单之外的路径。
+
+### 合并策略和冲突处理
+
+- 同主版本内选择最新稳定版，跳过预发布版本。阻止降级和已收录版本同版换包。官方包按 Helm 索引的同版本同地址摘要或 OCI 清单和层摘要验证。
+- 首次定制升级使用配置里固定的旧包版本和 SHA-256。后续按 `Chart.yaml` 中的 `helmcharts.guance/upstream-version`、`helmcharts.guance/upstream-sha256` 选取基准，优先从当前归档或 Git 历史读取。找不到可信旧包时跳过该组件的源码更新。
+- 仅官方改过的文件直接同步，保留本地修改。双方都改过时，模板使用 Git 三方合并，定制的 `values.yaml` 和 Chart 元数据只自动应用不冲突的标量变化。Operator 的 Chart 版本继续去掉前导 `v`，镜像标签保留原格式。Launcher 和 GuanceDB 保留原有版本后缀。
+- 同位置冲突、删除与修改冲突、同名新增冲突或无法安全处理的结构变化会阻止该组件的**整份定制变更**。运行摘要会列出路径和原因。其他组件和官方归档可继续。人工处理时从 `main` 新建分支，对照官方源码调整并验证，只有确实完成适配后才更新上述基准注解。不要通过单独改版本号跳过冲突。
+- 官方包和拟发布的定制源码分别用 Helm 4.3.3 执行 `lint`、`template`。RustFS 使用测试用 Secret 名称。检查失败的组件不会进入对应 PR。GitHub 运行报告和本次待审的官方文件保留 14 天。通过本地渲染不代表已经在集群完成升级或迁移验证。
 
 ### 本地复核
 
-安装 Helm 4.3.3、Python 3.9+ 和 PyYAML 6.0.3 后，在仓库根目录运行以下命令。输出目录须在仓库之外且为空。
+需要 Git、curl、Helm 4.3.3、Python 3.9+ 和 PyYAML 6.0.3。在仓库根目录运行以下命令，输出目录须在仓库外且为空。
 
 ```bash
 python3 -B -m unittest discover -s scripts/helm-sync -v
@@ -33,4 +40,4 @@ python3 -B scripts/helm-sync/sync.py --chart all --output "$out"
 cat "$out/report.md"
 ```
 
-可用 `bash scripts/helm-sync/test-publish.sh` 在临时 Git 仓库测试开 PR、去重和目录保护，依赖 Git、jq 和 sha256sum。测试不会访问真实远端。
+可用 `bash scripts/helm-sync/test-publish.sh` 测试两类 PR 的发布边界和去重。该测试使用临时 Git 仓库及模拟的 GitHub 接口，需要 jq。
