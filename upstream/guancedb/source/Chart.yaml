@@ -1,0 +1,13 @@
+apiVersion: v2
+appVersion: v1.61.5
+dependencies:
+- condition: scopedb.enabled
+  name: scopedb
+  repository: file://../scopedb
+  version: '>=0.2.0 <0.3.0'
+description: GuanceDB
+icon: https://guance.com/images/footer/logo.png
+name: guancedb
+sources:
+- https://pubrepo.jiagouyun.com/chartrepo/guancedb
+version: 1.3.0
