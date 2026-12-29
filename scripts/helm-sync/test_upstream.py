@@ -39,11 +39,17 @@ class UpstreamTests(unittest.TestCase):
         content = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
         manifest = {"config": {"mediaType": "application/vnd.cncf.helm.config.v1+json"},
                     "layers": [{"mediaType": content, "digest": "sha256:" + self.digest}]}
-        read.side_effect = [b'{"token":"anonymous"}', b'{"tags":["1.0.0"]}',
-                            json.dumps(manifest).encode(), b"chart"]
+        raw = json.dumps(manifest).encode()
+        index = [{"type": "CHART", "tags": [{"name": "1.0.0"}],
+                  "digest": "sha256:" + hashlib.sha256(raw).hexdigest()}]
+        read.side_effect = [json.dumps(index).encode(), b'{"token":"anonymous"}', raw, b"chart"]
         meta = upstream.versions(src)["1.0.0"]
         self.assertEqual(upstream.fetch(src, meta, self.path), self.digest)
         self.assertEqual(self.path.read_bytes(), b"chart")
+
+        read.side_effect = [raw + b" "]
+        with self.assertRaisesRegex(ValueError, "Manifest differs"):
+            upstream.fetch(src, meta, self.path)
 
     def test_redirect(self):
         req = Request("https://registry.example/x")

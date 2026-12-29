@@ -165,6 +165,8 @@ def snapshot(source, work, output, notes):
         target.mkdir(parents=True)
         metadata = {k: source[k] for k in ("chart", "type", "repository")}
         metadata.update(version=tag, sha256=digest)
+        if source["type"] == "oci":
+            metadata["manifest"] = available[tag]["manifest"]
         (target / "source.json").write_text(json.dumps(metadata, indent=2) + "\n")
         package.replace(target / package.name)
     return f"| {name} | {custom_version} | {base} | {tag} | {checks} | {status} |"
@@ -200,6 +202,7 @@ def main():
                 failed = True
                 msg = str(error) if type(error) in (ValueError, RuntimeError) else type(error).__name__
                 msg = re.sub(r"[^a-zA-Z0-9\u4e00-\u9fff .,/_-]", "_", msg)[:160]
+                print(f"{name} failed: {msg}", flush=True)
                 details.append(f"- 检查失败，{msg}")
                 row = f"| {name} | — | — | — | 检查失败 | 未发布 |"
             rows.append(row)
