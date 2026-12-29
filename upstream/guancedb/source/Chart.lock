@@ -1,0 +1,6 @@
+dependencies:
+- name: scopedb
+  repository: file://../scopedb
+  version: 0.2.0
+digest: sha256:f1e8cd79e6d395762f9eb067f899c39a20ce79c940ee5a6e6d58d040009e3537
+generated: "2026-12-28T13:36:59.07802954Z"

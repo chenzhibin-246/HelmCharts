@@ -1,0 +1,67 @@
+{{- $tag := include "scopedb.imageTag" . }}
+{{- $enableUpgrade := not (and .Values.metaUpgrade .Values.metaUpgrade.disable) }}
+{{- $enableOfflineUpgrade := and $enableUpgrade .Values.metaUpgrade .Values.metaUpgrade.offline }}
+{{- if $enableUpgrade }}
+{{- $name := include "scopedb.fullname" . }}
+{{- $endpoints := list (printf "%s/%v" $name .Values.service.port) }}
+{{- if $enableOfflineUpgrade }}
+  {{- range .Values.nodegroups }}
+    {{- if .dedicatedService }}
+      {{- $port := $.Values.service.port }}
+      {{- if kindIs "map" .dedicatedService }}
+        {{- $port = .dedicatedService.port | default $port }}
+      {{- end }}
+      {{- $endpoints = append $endpoints (printf "%s-%s/%v" $name .name $port) }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "scopedb.fullname" $ }}-meta-upgrade
+  annotations:
+    helm.sh/hook: pre-upgrade
+spec:
+  ttlSecondsAfterFinished: 604800
+  template:
+    spec:
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: {{ include "scopedb.fullname" $ }}-meta-upgrade
+          image: "{{ .Values.image.repository }}:{{ $tag }}"
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command:
+            - bash
+            - -c
+          args:
+            - |
+              {{- if $enableOfflineUpgrade }}
+              # Reachability is a last check. Wait for pod deletion and check PostgreSQL before starting Helm.
+              for endpoint in {{ join " " $endpoints }}; do
+                if echo > "/dev/tcp/$endpoint"; then
+                  echo "meta upgrade requires all ScopeDB instances to be stopped; $endpoint is still reachable" >&2
+                  exit 1
+                fi
+              done
+              {{- end }}
+              exec scopedb meta upgrade --to latest -y --service-url "${META_SERVICE_URL:?missing ScopeDB metadata service URL}"
+          envFrom:
+            - secretRef:
+                name: {{ include "scopedb.fullname" $ }}
+      restartPolicy: Never
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{ end }}

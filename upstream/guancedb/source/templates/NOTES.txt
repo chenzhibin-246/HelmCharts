@@ -1,0 +1,26 @@
+{{- $scopedb := .Values.scopedb | default dict -}}
+{{- $metaUpgrade := $scopedb.metaUpgrade | default dict -}}
+{{- $scopedbName := $scopedb.nameOverride | default "scopedb" -}}
+{{- $defaultFullname := ternary .Release.Name (printf "%s-%s" .Release.Name $scopedbName) (contains $scopedbName .Release.Name) -}}
+{{- $scopedbFullname := $scopedb.fullnameOverride | default $defaultFullname | trunc 63 | trimSuffix "-" -}}
+{{- $managedNodegroups := list -}}
+{{- range $ng := ($scopedb.nodegroups | default list) -}}
+  {{- $hpa := and $ng.autoscaling $ng.autoscaling.enabled -}}
+  {{- if and $scopedb.enabled (not $metaUpgrade.disable) $metaUpgrade.offline (or $ng.replicasManagedExternally $hpa) -}}
+    {{- $managedNodegroups = append $managedNodegroups $ng -}}
+  {{- end -}}
+{{- end -}}
+{{- if $managedNodegroups -}}
+Restore manually scaled workloads from the pre-upgrade replica snapshot.
+Resume controller-owned workloads through their controller after validation.
+For workloads you manage with kubectl:
+{{- range $ng := $managedNodegroups }}
+{{- $diskCache := $ng.diskCache | default dict }}
+{{- $kind := ternary "sts" "deploy" (not (not (and $diskCache.enabled $diskCache.enableRecovery))) }}
+{{- $replicas := "<replicas>" }}
+{{- if and (not $ng.replicasManagedExternally) $ng.autoscaling $ng.autoscaling.enabled }}
+{{- $replicas = $ng.autoscaling.minReplicas | default 1 }}
+{{- end }}
+  kubectl -n {{ $.Release.Namespace }} scale --replicas={{ $replicas }} {{ $kind }}/{{ $scopedbFullname }}-{{ $ng.name }}
+{{- end }}
+{{ end -}}

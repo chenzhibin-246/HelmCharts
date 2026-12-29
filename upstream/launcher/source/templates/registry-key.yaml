@@ -1,0 +1,11 @@
+{{- $registryAuth := printf "%s:%s" .Values.imageSecrets.username .Values.imageSecrets.password | b64enc -}}
+{{- $registryCredentials := dict "username" .Values.imageSecrets.username "password" .Values.imageSecrets.password "auth" $registryAuth -}}
+{{- $dockerConfig := dict "auths" (dict .Values.imageSecrets.url $registryCredentials) -}}
+apiVersion: v1
+data:
+  .dockerconfigjson: {{ $dockerConfig | toJson | b64enc | quote }}
+kind: Secret
+metadata:
+  name: registry-key
+  namespace: launcher
+type: kubernetes.io/dockerconfigjson

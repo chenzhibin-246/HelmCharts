@@ -1,0 +1,259 @@
+{{- if .Values.guance_storage.enabled -}}
+{{- $storageArgs := .Values.guance_storage.extraArgs | default dict -}}
+{{- $cold := .Values.guance_storage.coldStorage | default dict -}}
+{{- $coldCacheVol := $cold.cacheVolume | default dict -}}
+{{- $coldConfigured := or $cold.enabled $cold.bucket -}}
+{{- $vaultAccessKey := hasPrefix "vault://" (toString (index $storageArgs "storage.coldStorage.accessKeyID")) -}}
+{{- $vaultSecretKey := hasPrefix "vault://" (toString (index $storageArgs "storage.coldStorage.secretAccessKey")) -}}
+{{- if ne $vaultAccessKey $vaultSecretKey -}}
+  {{- fail "configure both cold storage keys as Vault references in guance_storage.extraArgs" -}}
+{{- end -}}
+{{- $metaClientURL := include "guancedb.guance_meta.clientURL" . -}}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+{{- with .Values.guance_storage.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+{{- end }}
+  labels:
+    {{- include "guancedb.guance_storage.labels" . | nindent 4 }}
+{{- with .Values.guance_storage.extraLabels }}
+{{ toYaml . | indent 4 }}
+{{- end }}
+  name: {{ template "guancedb.guance_storage.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  serviceName: {{ template "guancedb.guance_storage.fullname" . }}
+  selector:
+    matchLabels:
+      {{- include "guancedb.guance_storage.matchLabels" . | nindent 6 }}
+  replicas: {{ .Values.guance_storage.replicaCount }}
+  podManagementPolicy: {{ .Values.guance_storage.podManagementPolicy }}
+  updateStrategy:
+    rollingUpdate:
+      maxUnavailable: {{ .Values.guance_storage.rollingUpdate.maxUnavailable }}
+  template:
+    metadata:
+      annotations:
+        {{- include "guancedb.alwaysRollAnnotation" . | nindent 8 }}
+        {{- if .Values.useDeprecatedDatakitAnnotation }}
+        {{- include "guancedb.datakitAnnotationDeprecated" "8482" | nindent 8 }}
+        {{- end }}
+    {{- if .Values.guance_storage.podAnnotations }}
+{{ toYaml .Values.guance_storage.podAnnotations | indent 8 }}
+    {{- end }}
+      labels:
+        {{- include "guancedb.guance_storage.labels" . | nindent 8 }}
+{{- with .Values.guance_storage.extraLabels }}
+{{ toYaml . | indent 8 }}
+{{- end }}
+    spec:
+      {{- if .Values.guance_storage.priorityClassName }}
+      priorityClassName: "{{ .Values.guance_storage.priorityClassName }}"
+      {{- end }}
+      {{- if .Values.guance_storage.schedulerName }}
+      schedulerName: "{{ .Values.guance_storage.schedulerName }}"
+      {{- end }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountToken }}
+      {{- if eq (include "guancedb.guance_storage.hasInitContainer" . ) "true" }}
+      initContainers:
+        {{- include "guancedb.guance_storage.initContiners" . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: {{ template "guancedb.name" . }}-{{ .Values.guance_storage.name }}
+          image: "{{ if .Values.image.registry }}{{ .Values.image.registry }}/guancedb/guance-storage{{ else }}{{ .Values.guance_storage.image.repository }}{{ end }}:{{ required "image tag must be set" (.Values.guance_storage.image.tag | default .Values.image.tag | default .Chart.AppVersion) }}"
+          imagePullPolicy: "{{ or .Values.image.pullPolicy .Values.guance_insert.image.pullPolicy }}"
+          {{- if .Values.guance_storage.containerWorkingDir }}
+          workingDir: {{ .Values.guance_storage.containerWorkingDir }}
+          {{- end }}
+          securityContext:
+            {{- toYaml .Values.guance_storage.podSecurityContext | nindent 12 }}
+          args:
+            - --otel.endpoint=http://%{HOST_IP}:9529/otel
+            - {{ printf "%s=%s" "--retentionPeriod" (toString .Values.guance_storage.retentionPeriod) | quote}}
+            - {{ printf "%s=%s" "--storageDataPath" .Values.guance_storage.persistentVolume.mountPath | quote}}
+          {{- range $key, $value := $storageArgs }}
+            {{- if or (eq $key "storage.coldStorage.accessKeyID") (eq $key "storage.coldStorage.secretAccessKey") }}
+            - {{ printf "--%s=%s" $key $value | quote }}
+            {{- else }}
+            - --{{ $key }}={{ $value }}
+            {{- end }}
+          {{- end }}
+          {{- if and $metaClientURL (not (hasKey $storageArgs "meta.addr")) }}
+            - {{ printf "%s=%s" "--meta.addr" $metaClientURL | quote }}
+          {{- end }}
+          {{- if not (hasKey $storageArgs "meta.cluster") }}
+            - {{ printf "%s=%s" "--meta.cluster" (.Values.guance_meta.cluster | default "default") | quote }}
+          {{- end }}
+          {{- if $coldConfigured }}
+          {{- if not (hasKey $storageArgs "storage.coldStorage.enabled") }}
+            - {{ printf "--storage.coldStorage.enabled=%v" (default false $cold.enabled) | quote }}
+          {{- end }}
+          {{- if and $cold.endpoint (not (hasKey $storageArgs "storage.coldStorage.endpoint")) }}
+            - {{ printf "--storage.coldStorage.endpoint=%s" $cold.endpoint | quote }}
+          {{- end }}
+          {{- if and (hasKey $cold "virtualHostStyle") (not (hasKey $storageArgs "storage.coldStorage.virtualHostStyle")) }}
+            - {{ printf "--storage.coldStorage.virtualHostStyle=%v" (default false $cold.virtualHostStyle) | quote }}
+          {{- end }}
+          {{- if and $cold.bucket (not (hasKey $storageArgs "storage.coldStorage.bucket")) }}
+            - {{ printf "--storage.coldStorage.bucket=%s" $cold.bucket | quote }}
+          {{- end }}
+          {{- if and $cold.prefix (not (hasKey $storageArgs "storage.coldStorage.prefix")) }}
+            - {{ printf "--storage.coldStorage.prefix=%s" $cold.prefix | quote }}
+          {{- end }}
+          {{- if and $cold.region (not (hasKey $storageArgs "storage.coldStorage.region")) }}
+            - {{ printf "--storage.coldStorage.region=%s" $cold.region | quote }}
+          {{- end }}
+          {{- if and $cold.hotRetention (not (hasKey $storageArgs "storage.coldStorage.hotRetention")) }}
+            - {{ printf "--storage.coldStorage.hotRetention=%s" (toString $cold.hotRetention) | quote }}
+          {{- end }}
+          {{- $coldCachePath := $cold.cachePath -}}
+          {{- if and (not $coldCachePath) $coldCacheVol.enabled }}
+          {{- $coldCachePath = $coldCacheVol.mountPath | default "/cold-cache" -}}
+          {{- end }}
+          {{- if and $coldCachePath (not (hasKey $storageArgs "storage.coldStorage.cachePath")) }}
+            - {{ printf "--storage.coldStorage.cachePath=%s" $coldCachePath | quote }}
+          {{- end }}
+          {{- if and $cold.cacheMaxBytes (not (hasKey $storageArgs "storage.coldStorage.cacheMaxBytes")) }}
+            - {{ printf "--storage.coldStorage.cacheMaxBytes=%s" (toString $cold.cacheMaxBytes) | quote }}
+          {{- end }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 8482
+            - name: guance-insert
+              containerPort: 8400
+            - name: guance-select
+              containerPort: 8401
+          env:
+            - name: HOST_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+          {{- if and $coldConfigured $cold.existingSecret (not $vaultAccessKey) }}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $cold.existingSecret | quote }}
+                  key: {{ $cold.accessKeyIDKey | default "AWS_ACCESS_KEY_ID" | quote }}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $cold.existingSecret | quote }}
+                  key: {{ $cold.secretAccessKeyKey | default "AWS_SECRET_ACCESS_KEY" | quote }}
+          {{- end }}
+          {{- with .Values.guance_storage.env }}
+            {{ toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $.Values.guance_storage.probe.liveness }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $.Values.guance_storage.probe.readiness }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources: {{ toYaml .Values.guance_storage.resources | nindent 12 }}
+          volumeMounts:
+            - name: guance-storage-volume
+              mountPath: {{ .Values.guance_storage.persistentVolume.mountPath }}
+              subPath: {{ .Values.guance_storage.persistentVolume.subPath }}
+          {{- if and $coldConfigured $coldCacheVol.enabled }}
+            - name: cold-storage-cache
+              mountPath: {{ $coldCacheVol.mountPath | default "/cold-cache" }}
+          {{- end }}
+          {{- range .Values.guance_storage.extraHostPathMounts }}
+            - name: {{ .name }}
+              mountPath: {{ .mountPath }}
+              subPath: {{ .subPath }}
+              readOnly: {{ .readOnly }}
+          {{- end }}
+          {{- range .Values.guance_storage.extraConfigmapMounts }}
+            - name: {{ $.Values.guance_storage.name }}-{{ .name }}
+              mountPath: {{ .mountPath }}
+              subPath: {{ .subPath }}
+              readOnly: {{ .readOnly }}
+          {{- end }}
+          {{- range .Values.guance_storage.extraSecretMounts }}
+            - name: {{ .name }}
+              mountPath: {{ .mountPath }}
+              subPath: {{ .subPath }}
+              readOnly: {{ .readOnly }}
+          {{- end }}
+          {{- with .Values.guance_storage.extraVolumeMounts }}
+          {{- toYaml . | nindent 12 }}
+          {{- end }}
+    {{- if .Values.imagePullSecrets }}
+      imagePullSecrets:
+       {{ toYaml .Values.imagePullSecrets | indent 2 }}
+    {{- end }}
+    {{- with .Values.guance_storage.nodeSelector | default .Values.nodeSelector }}
+      nodeSelector:
+{{ toYaml . | indent 8 }}
+    {{- end }}
+    {{- if .Values.guance_storage.securityContext }}
+      securityContext:
+{{ toYaml .Values.guance_storage.securityContext | indent 8 }}
+    {{- end }}
+      serviceAccountName: {{ .Values.guance_storage.serviceAccountName | default (include "guancedb.serviceAccountName" .) | quote }}
+    {{- with .Values.guance_storage.tolerations | default .Values.tolerations }}
+      tolerations:
+{{ toYaml . | indent 8 }}
+    {{- end }}
+    {{- if .Values.guance_storage.affinity }}
+      affinity:
+{{ toYaml .Values.guance_storage.affinity | indent 8 }}
+    {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.guance_storage.terminationGracePeriodSeconds }}
+      volumes:
+        {{- with .Values.guance_storage.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- if and $coldConfigured $coldCacheVol.enabled }}
+        - name: cold-storage-cache
+          {{- if $coldCacheVol.sizeLimit }}
+          emptyDir:
+            sizeLimit: {{ $coldCacheVol.sizeLimit }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- end }}
+        {{- if not .Values.guance_storage.persistentVolume.enabled }}
+        - name: guance-storage-volume
+          emptyDir: {}
+        {{- else }}
+        {{- if .Values.guance_storage.persistentVolume.existingClaim }}
+        - name: guance-storage-volume
+          persistentVolumeClaim:
+            claimName: {{ .Values.guance_storage.persistentVolume.existingClaim }}
+        {{- end }}
+        {{- end }}
+  {{- if and .Values.guance_storage.persistentVolume.enabled (not .Values.guance_storage.persistentVolume.existingClaim) }}
+  volumeClaimTemplates:
+    - metadata:
+        name: guance-storage-volume
+        {{- if .Values.guance_storage.persistentVolume.annotations }}
+        annotations:
+{{ toYaml .Values.guance_storage.persistentVolume.annotations | indent 10 }}
+        {{- end }}
+        {{- if .Values.guance_storage.persistentVolume.labels }}
+        labels:
+{{ toYaml .Values.guance_storage.persistentVolume.labels | indent 10 }}
+        {{- end }}
+      spec:
+        accessModes:
+{{ toYaml .Values.guance_storage.persistentVolume.accessModes | indent 10 }}
+        resources:
+          requests:
+            storage: "{{ .Values.guance_storage.persistentVolume.size }}"
+      {{ $storageClass := (or .Values.guance_storage.persistentVolume.storageClass .Values.global.storageClass) }}
+      {{- if $storageClass }}
+      {{- if (eq "-" $storageClass) }}
+        storageClassName: ""
+      {{- else }}
+        storageClassName: "{{ $storageClass }}"
+      {{- end }}
+      {{- end }}
+{{- end }}
+{{- end }}
