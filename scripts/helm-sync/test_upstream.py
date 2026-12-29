@@ -32,6 +32,18 @@ class UpstreamTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), b"chart")
 
     @patch("upstream._read")
+    def test_repeated_release_keeps_only_matching_url_digests(self, read):
+        entries = [{"version": "1.2.0", "urls": [path], "digest": digest}
+                   for path, digest in [("x.tgz", "0" * 64), ("other.tgz", "1" * 64),
+                                        ("x.tgz", self.digest)]]
+        read.side_effect = [json.dumps({"entries": {"x": entries}}).encode(), b"chart", b"wrong"]
+        meta = upstream.versions(self.source)["1.2.0"]
+        self.assertEqual(meta["digests"], {"0" * 64, self.digest})
+        self.assertEqual(upstream.fetch(self.source, meta, self.path), self.digest)
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            upstream.fetch(self.source, meta, self.path)
+
+    @patch("upstream._read")
     def test_public_harbor(self, read):
         upstream._harbor.cache_clear()
         self.addCleanup(upstream._harbor.cache_clear)

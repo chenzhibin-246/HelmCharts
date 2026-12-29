@@ -119,6 +119,9 @@ def snapshot(source, work, output, notes):
         notes.append(f"- 检测到跨主版本 {latest}，仅提醒。")
     package = work / f"{name}-{tag}.tgz"
     digest = upstream.fetch(source, available[tag], package)
+    count = len(available[tag].get("digests", ()))
+    if count > 1:
+        notes.append(f"- 官方索引为同一版本和地址列出 {count} 个不同摘要，下载包精确匹配其中一条。")
     new_files = inventory(package, name, tag)
     notes.append(f"- 官方包 {package.name}，SHA-256 {digest}")
     if old:

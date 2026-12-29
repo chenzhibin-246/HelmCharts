@@ -124,8 +124,15 @@ def versions(source: dict) -> dict:
         try:
             index = yaml.safe_load(_read(registry + "/index.yaml"))
             for item in index["entries"][name]:
-                if not item.get("deprecated"):
-                    result.setdefault(str(item["version"]), dict(item, origin=registry))
+                if item.get("deprecated"):
+                    continue
+                # ChartMuseum may list the exact same version and URL more than once.
+                tag = str(item["version"])
+                record = result.setdefault(tag, dict(item, origin=registry, digests=set()))
+                if registry == record["origin"] and record["urls"][0] == item["urls"][0]:
+                    digest = item["digest"].removeprefix("sha256:").lower()
+                    if re.fullmatch("[0-9a-f]{64}", digest):
+                        record["digests"].add(digest)
         except (RuntimeError, yaml.YAMLError, KeyError, TypeError):
             print(f"Helm index unavailable on {registry}")
     if not result:
@@ -181,11 +188,13 @@ def fetch(source: dict, meta: dict, dest: Path) -> str:
     if source["type"] == "oci":
         content, digest = _pull_oci(source, meta)
     elif source["type"] == "helm":
-        digest = meta["digest"]
         url = urljoin(meta.get("origin", repo) + "/", meta["urls"][0])
         if urlsplit(url).hostname not in {urlsplit(repo).hostname, "pubrepo.jiagouyun.com"}:
             raise ValueError("Unexpected chart download host")
         content = _read(url, None)
+        digest = hashlib.sha256(content).hexdigest()
+        if digest not in meta["digests"]:
+            raise ValueError("Chart SHA-256 mismatch")
     else:
         raise ValueError("Unknown upstream type")
     expected = digest.removeprefix("sha256:").lower()
