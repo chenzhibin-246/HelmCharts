@@ -2,6 +2,15 @@
 {{- $name := include "launcher.authName" . }}
 {{- $old := lookup "v1" "Secret" .Release.Namespace $name | default dict }}
 {{- $data := $old.data | default dict }}
+{{- $password := .Values.auth.password | default "" -}}
+{{- if and .Release.IsUpgrade (include "launcher.publicPassword" .) (not .Values.auth.passwordHash) }}
+  {{- if get $data "LAUNCHER_AUTH_PASSWORD" }}
+    {{- /* 保留旧版本随机生成或由用户设置的密码，避免联机升级时回退到公开密码。 */}}
+    {{- $password = "" }}
+  {{- else if or (get $data "LAUNCHER_AUTH_PASSWORD_HASH") (lookup "apps/v1" "Deployment" .Release.Namespace (include "launcher.fullname" .)) }}
+    {{- fail "Refusing to replace existing Launcher authentication with the public default. Keep auth.existingSecret, auth.passwordHash or an explicit private password." }}
+  {{- end }}
+{{- end }}
 {{- $session := .Values.auth.secretKey | b64enc | default (get $data "LAUNCHER_SECRET_KEY") | default (randAlphaNum 64 | b64enc) }}
 apiVersion: v1
 kind: Secret
@@ -16,6 +25,6 @@ data:
   {{- if .Values.auth.passwordHash }}
   LAUNCHER_AUTH_PASSWORD_HASH: {{ .Values.auth.passwordHash | b64enc | quote }}
   {{- else }}
-  LAUNCHER_AUTH_PASSWORD: {{ .Values.auth.password | b64enc | default (get $data "LAUNCHER_AUTH_PASSWORD") | default (randAlphaNum 32 | b64enc) | quote }}
+  LAUNCHER_AUTH_PASSWORD: {{ $password | b64enc | default (get $data "LAUNCHER_AUTH_PASSWORD") | default (randAlphaNum 32 | b64enc) | quote }}
   {{- end }}
 {{- end }}

@@ -2,7 +2,7 @@ apiVersion: v2
 name: launcher
 type: application
 description: Guance Launcher for installing and upgrading a private Guance deployment
-version: 1.145.243+helmcharts.2
+version: 1.145.243+helmcharts.3
 appVersion: "launcher-d2f32dd-1796279814"
 kubeVersion: ">=1.23.0-0"
 home: https://docs.guance.com/deployment/launcher-install/

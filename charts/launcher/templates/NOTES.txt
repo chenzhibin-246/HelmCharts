@@ -1,11 +1,16 @@
 Launcher is available inside the cluster at http://{{ include "launcher.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}/
+{{- if eq .Values.service.type "NodePort" }}
+NodePort: kubectl -n {{ .Release.Namespace }} get svc {{ include "launcher.fullname" . }} -o jsonpath='{.spec.ports[0].nodePort}'
+{{- end }}
 For a local session:
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "launcher.fullname" . }} 15000:{{ .Values.service.port }}
   http://127.0.0.1:15000/
 {{- if .Values.ingress.enabled }}
-Internal ingress: http{{ if .Values.ingress.tls }}s{{ end }}://{{ .Values.ingress.hostName }}/
+Ingress host: {{ .Values.ingress.hostName }} (use your controller address and port)
 {{- end }}
-{{- if and (not .Values.auth.existingSecret) (not .Values.auth.password) (not .Values.auth.passwordHash) }}
+{{- if and (include "launcher.publicPassword" .) (not .Values.auth.existingSecret) (not .Values.auth.passwordHash) }}
+警告：默认管理员密码已公开。请在允许外部访问前设置独立密码或使用已有 Secret。升级时请核对实际生效的凭据。
+{{- else if and (not .Values.auth.existingSecret) (not .Values.auth.password) (not .Values.auth.passwordHash) }}
 Retrieve the generated login password on a trusted terminal:
   kubectl -n {{ .Release.Namespace }} get secret {{ include "launcher.authName" . }} -o jsonpath='{.data.LAUNCHER_AUTH_PASSWORD}' | base64 -d; echo
 {{- else }}

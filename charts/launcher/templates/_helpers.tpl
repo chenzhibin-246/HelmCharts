@@ -39,11 +39,17 @@ imagePullSecrets:
 {{- end -}}
 {{- end -}}
 
+{{/* Helm 会合并默认值和用户参数。仅将已知的公开初始值视为可被覆盖的回退值。 */}}
+{{- define "launcher.publicPassword" -}}
+{{- if eq (toString .Values.auth.password) "launcher@2026" -}}true{{- end -}}
+{{- end -}}
+
 {{- define "launcher.validate" -}}
-{{- if and .Values.auth.existingSecret (or .Values.auth.passwordHash .Values.auth.password .Values.auth.secretKey) -}}
+{{- $customPassword := and .Values.auth.password (not (include "launcher.publicPassword" .)) -}}
+{{- if and .Values.auth.existingSecret (or .Values.auth.passwordHash $customPassword .Values.auth.secretKey) -}}
   {{- fail "auth.existingSecret cannot be combined with inline credentials" -}}
 {{- end -}}
-{{- if and .Values.auth.password .Values.auth.passwordHash -}}
+{{- if and $customPassword .Values.auth.passwordHash -}}
   {{- fail "use only one of auth.password and auth.passwordHash" -}}
 {{- end -}}
 {{- if and .Values.imageSecrets.existingSecret (or .Values.imageSecrets.username .Values.imageSecrets.password) -}}

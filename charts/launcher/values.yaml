@@ -1,18 +1,63 @@
-# Install a single release named launcher in namespace launcher.
+# 观测云 Launcher 安装参数
+# 推荐使用 launcher 作为发布名和命名空间。下方三组参数可在本文件中一起修改。
+# 本仓库公开。仅在隔离测试环境使用默认密码，正式部署前请覆盖密码或引用已有 Secret。
+
+# 一、Service 访问方式
+service:
+  # NodePort 通过节点 IP 和 nodePort 访问。仅需集群内访问时改为 ClusterIP。
+  type: NodePort
+  # 集群内部的服务端口。容器固定监听 5000。
+  port: 5000
+  # 节点端口，需确保集群中未被占用。设为 null 可让 Kubernetes 自动分配。
+  nodePort: 30001
+
+# 二、Ingress 域名访问
+ingress:
+  # 开启前确认集群已安装对应的 Ingress Controller。
+  enabled: true
+  # 可用 kubectl get ingressclass 查看实际名称。
+  className: nginx
+  # 测试域名，仅用于匹配 HTTP Host。请按环境修改，域名解析需单独配置。
+  hostName: "launcher-127.test"
+  # 可选的 Ingress 注解。
+  annotations: {}
+  # 同命名空间下的 TLS 证书 Secret 名称。留空时不配置 TLS。
+  tls: ""
+  # NGINX 额外的 Basic Auth，与下方 Launcher 管理员密码相互独立。
+  basicAuth:
+    enabled: false
+    # 启用时填写已有的 htpasswd Secret 名称，需包含 auth 键。
+    secretName: ""
+    realm: "Launcher Authentication"
+
+# 三、Launcher 管理员认证
+auth:
+  # 首次安装的公开测试密码。可直接修改引号中的内容，真实密码请仅在本机填写。
+  # 不使用已有 Secret 或哈希时，设为 "" 可在首次安装时生成随机密码。
+  password: "launcher@2026"
+  # 使用 Werkzeug 密码哈希时填写此项。哈希优先于上方公开默认值。
+  passwordHash: ""
+  # 使用已有 Secret 时填入名称，需包含 LAUNCHER_AUTH_PASSWORD_HASH 和 LAUNCHER_SECRET_KEY。
+  # 引用已有 Secret 时不再生成认证 Secret，也不会使用上方公开默认值。
+  existingSecret: ""
+  # 会话签名密钥，非登录密码。留空自动生成，联机升级时复用原密钥。
+  secretKey: ""
+
+# Launcher 镜像。tag 留空时使用 Chart 的 appVersion，digest 可选。
 image:
   repository: pubrepo.guance.com/dataflux/1.145.243
-  tag: ""                # Defaults to Chart.appVersion.
-  digest: ""             # Optional sha256 digest. Used in addition to the tag.
+  tag: ""
+  digest: ""
   pullPolicy: IfNotPresent
 
-# Leave empty for the public image. Prefer a pre-created dockerconfigjson Secret.
+# 镜像仓库认证。公开镜像无需填写，私有仓库优先使用已有的 dockerconfigjson Secret。
 imageSecrets:
   existingSecret: ""
   url: pubrepo.guance.com
   username: ""
   password: ""
 
-# The official installer manages resources across namespaces. Review this before installation.
+# Launcher 需要跨命名空间安装和升级组件。cluster-admin 权限较高，请限制管理入口的访问来源。
 rbac:
   create: true
   clusterRoleName: cluster-admin
@@ -20,41 +65,19 @@ serviceAccount:
   create: true
   name: launcher
 
-# Existing Secret keys: LAUNCHER_AUTH_PASSWORD_HASH and LAUNCHER_SECRET_KEY.
-# Otherwise Helm generates a password and session key on first installation.
-# Avoid putting real credentials in values files or passing them with --set.
-auth:
-  existingSecret: ""
-  passwordHash: ""
-  password: ""
-  secretKey: ""
-
-service:
-  type: ClusterIP
-  port: 5000
-  nodePort: 30001
-
-ingress:
-  enabled: false
-  className: nginx
-  hostName: ""
-  annotations: {}
-  tls: ""                # Name of the existing TLS Secret in this namespace.
-  basicAuth:
-    enabled: false
-    secretName: ""
-    realm: "Launcher Authentication"
-
-# nfs-client matches the upstream chart. null selects the default StorageClass.
-# An empty string or "default" (upstream convention) selects a classless PV.
+# 持久化配置。null 使用集群默认存储类，空字符串或 "default" 匹配未设置存储类的 PV。
 storageClassName: nfs-client
 persistence:
+  # 复用已有 PVC 时填写其名称，同时保持 volumeName 为空。
   existingClaim: ""
   size: 5Gi
   accessModes: [ReadWriteMany]
-  volumeName: ""         # Optional pre-created PV. See examples/ for single-node storage.
+  # 指定预建 PV 时填写卷名。单节点本地卷示例见 examples/。
+  volumeName: ""
+  # 卸载时保留本 Chart 创建的 PVC。
   retain: true
 
+# 容器资源请求与调度约束。
 resources:
   requests:
     cpu: 100m
@@ -63,5 +86,6 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 
+# helm test 通过 Service 检查 Launcher 登录表单。
 tests:
   enabled: true
