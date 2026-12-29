@@ -51,6 +51,20 @@ class UpstreamTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Manifest differs"):
             upstream.fetch(src, meta, self.path)
 
+    @patch("upstream._read", side_effect=RuntimeError("Unavailable"))
+    @patch("upstream.subprocess.run")
+    def test_helm_fallback(self, run, read):
+        src = dict(type="oci", repository="oci://pubrepo.guance.com/guancedb", chart="guancedb")
+
+        def pull(args, **kwargs):
+            (Path(args[-1]) / "guancedb-1.3.0.tgz").write_bytes(b"chart")
+            return upstream.subprocess.CompletedProcess(args, 0, "", "Digest: sha256:" + "1" * 64)
+
+        run.side_effect = pull
+        meta = upstream.versions(src)["1.3.0"]
+        self.assertEqual(meta["manifest"], "sha256:" + "1" * 64)
+        self.assertEqual(upstream.fetch(src, meta, self.path), self.digest)
+
     def test_redirect(self):
         req = Request("https://registry.example/x")
         req.add_unredirected_header("Authorization", "Bearer example")

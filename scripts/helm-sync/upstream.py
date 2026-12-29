@@ -3,9 +3,9 @@
 import hashlib
 import json
 import re
-import time
 import subprocess
 import tempfile
+import time
 from functools import lru_cache
 from http.client import HTTPException
 from pathlib import Path
@@ -29,9 +29,6 @@ class _Redirect(HTTPRedirectHandler):
 
 
 def _read(url, token=None, accept="*/*"):
-    # Do not use stale registry challenges, anonymous tokens or cached chart indexes.
-    if urlsplit(url).hostname in ("pubrepo.guance.com", "pubrepo.jiagouyun.com"):
-        url += ("&" if "?" in url else "?") + "sync=" + str(time.time_ns())
     request = Request(_https(url), headers={"User-Agent": "HelmCharts/1.0", "Accept": accept,
                                            "Cache-Control": "no-cache"})
     if token:
@@ -68,44 +65,86 @@ def _harbor(repository, chart):
     return f"https://{registry.netloc}/v2/{name}/", auth["token"]
 
 
+def _registries(repo):
+    return tuple(dict.fromkeys((repo, repo.replace("pubrepo.guance.com", "pubrepo.jiagouyun.com"))))
+
+
+def _helm_latest(repo, name):
+    """Let Helm negotiate public registry auth when Harbor's web API is unavailable."""
+    for registry in _registries(repo):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = subprocess.run(["helm", "pull", f"{registry}/{name}", "--destination", tmp],
+                                 capture_output=True, text=True, timeout=90)
+            if run.returncode:
+                status = re.search(r"\b[45][0-9]{2}\b", run.stderr)
+                print(f"Helm pull {registry} failed ({status[0] if status else 'registry error'})")
+                continue
+            digests = re.findall(r"Digest: (sha256:[0-9a-f]{64})", run.stdout + run.stderr)
+            package, = Path(tmp).glob("*.tgz")
+            tag = package.stem.removeprefix(name + "-")
+            if len(digests) != 1 or not re.fullmatch(r"v?[0-9]+[.][0-9]+[.][0-9]+", tag):
+                raise ValueError("Unrecognized Helm release metadata")
+            return {tag: {"version": tag, "manifest": digests[0], "verified": package.read_bytes()}}
+    raise RuntimeError("Public OCI discovery failed on both official endpoints")
+
+
 def versions(source: dict) -> dict:
     """Return the published chart versions, preserving any leading v."""
     repo, name = source["repository"].rstrip("/"), source["chart"]
     if source["type"] == "oci":
-        # Harbor exposes chart metadata separately from its authenticated blob API.
         if repo != "oci://pubrepo.guance.com/guancedb" or name != "guancedb":
             raise ValueError("Unsupported OCI source")
-        url = "https://pubrepo.guance.com/api/v2.0/projects/guancedb/repositories/guancedb/artifacts"
-        result = {}
-        for page in range(1, 101):
-            items = json.loads(_read(f"{url}?page={page}&page_size=100&with_tag=true"))
-            for item in items:
-                if item.get("type") != "CHART":
-                    continue
-                for tag in item.get("tags") or []:
-                    version = tag["name"]
-                    result[version] = {"version": version, "manifest": item["digest"]}
-            if len(items) < 100:
+        for registry in _registries(repo):
+            host = urlsplit(registry).hostname
+            url = f"https://{host}/api/v2.0/projects/guancedb/repositories/guancedb/artifacts"
+            result = {}
+            try:
+                for page in range(1, 101):
+                    items = json.loads(_read(f"{url}?page={page}&page_size=100&with_tag=true"))
+                    for item in items:
+                        if item.get("type") != "CHART":
+                            continue
+                        for tag in item.get("tags") or []:
+                            version = tag["name"]
+                            result[version] = {"version": version, "manifest": item["digest"]}
+                    if len(items) < 100:
+                        break
+                else:
+                    raise RuntimeError("Harbor pagination limit exceeded")
+            except (RuntimeError, json.JSONDecodeError) as error:
+                print(f"Harbor metadata unavailable on {host}: {error}")
+                continue
+            if result:
                 return result
-        raise RuntimeError("Harbor pagination limit exceeded")
+        return _helm_latest(repo, name)
     if source["type"] != "helm":
         raise ValueError("Unknown upstream type")
-    index = yaml.safe_load(_read(repo + "/index.yaml"))
-    return {
-        str(item["version"]): item for item in index["entries"][name]
-        if not item.get("deprecated")
-    }
+    result = {}
+    for registry in _registries(repo):
+        try:
+            index = yaml.safe_load(_read(registry + "/index.yaml"))
+            for item in index["entries"][name]:
+                if not item.get("deprecated"):
+                    result.setdefault(str(item["version"]), dict(item, origin=registry))
+        except (RuntimeError, yaml.YAMLError, KeyError, TypeError):
+            print(f"Helm index unavailable on {registry}")
+    if not result:
+        raise RuntimeError("No official Helm index available")
+    return result
 
 
 def _pull_oci(source, meta):
     expected = meta["manifest"]
     if not re.fullmatch("sha256:[0-9a-f]{64}", expected):
         raise ValueError("Invalid Harbor manifest digest")
+    if "verified" in meta:
+        # A successful helm pull has already verified the OCI layers.
+        return meta["verified"], hashlib.sha256(meta["verified"]).hexdigest()
     # Try both public registry names. Fallback only for network or auth errors.
     name = source["chart"]
     repo = source["repository"]
     last_error = None
-    for registry in (repo, repo.replace("pubrepo.guance.com", "pubrepo.jiagouyun.com")):
+    for registry in _registries(repo):
         try:
             root, token = _harbor(registry, name)
             url = root + "manifests/" + quote(meta["version"], safe="")
@@ -143,7 +182,7 @@ def fetch(source: dict, meta: dict, dest: Path) -> str:
         content, digest = _pull_oci(source, meta)
     elif source["type"] == "helm":
         digest = meta["digest"]
-        url = urljoin(repo + "/", meta["urls"][0])
+        url = urljoin(meta.get("origin", repo) + "/", meta["urls"][0])
         if urlsplit(url).hostname not in {urlsplit(repo).hostname, "pubrepo.jiagouyun.com"}:
             raise ValueError("Unexpected chart download host")
         content = _read(url, None)
