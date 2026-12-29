@@ -5,15 +5,20 @@ metadata:
   name: {{ include "scopedb.fullname" . }}-config
 data:
   config.toml: |
-    [server.default_storage]
+    [storage]
     type = "s3"
     endpoint = "{{ .Values.s3.endpoint }}"
     virtual_host_style = {{ .Values.s3.virtualHostStyle }}
     region = "{{ .Values.s3.region }}"
     bucket = "{{ .Values.s3.bucket }}"
 
-    [server.meta]
-    pool_max_connection = 50
+    [meta]
+    pool_max_connections = 50
+
+    [features]
+    legacy_statements = true
+    system_views = true
+    custom_table_storage = true
 
     [server.http]
     listen_addr = "0.0.0.0:6543"

@@ -3,7 +3,16 @@
 {{- if .Values.guance_meta.enabled -}}
 {{- $metadataSecretName := include "guancedb.guance_meta.secretName" . -}}
 {{/* 结构化 mysql、kodo、secret 和 cluster 参数由 Chart 生成，避免 extraArgs 覆盖安全配置。 */}}
-{{- $reservedArgs := list "mysql.addr" "mysql.database" "mysql.username" "mysql.password" "kodo.endpoint" "ui.enabled" "meta.cluster" -}}
+{{- $metaArgs := .Values.guance_meta.extraArgs | default dict -}}
+{{- $reservedArgs := list "mysql.addr" "mysql.database" "kodo.endpoint" "ui.enabled" "meta.cluster" -}}
+{{- $useVault := or (hasKey $metaArgs "mysql.username") (hasKey $metaArgs "mysql.password") -}}
+{{- if $useVault -}}
+  {{- $usernameRef := index $metaArgs "mysql.username" | toString -}}
+  {{- $passwordRef := index $metaArgs "mysql.password" | toString -}}
+  {{- if not (and (hasPrefix "vault://" $usernameRef) (hasPrefix "vault://" $passwordRef)) -}}
+    {{- fail "configure both mysql.username and mysql.password as Vault references in guance_meta.extraArgs" -}}
+  {{- end -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -26,7 +35,7 @@ spec:
   template:
     metadata:
       annotations:
-        {{ if .Values.alwaysRoll }}always-roll: {{ randAlpha 4 | quote }}{{ end }}
+        {{- include "guancedb.alwaysRollAnnotation" . | nindent 8 }}
         {{ include "guancedb.datakitAnnotation" "8483" | nindent 8 }}
       {{- with .Values.guance_meta.podAnnotations }}
 {{ toYaml . | indent 8 }}
@@ -56,7 +65,7 @@ spec:
             {{- toYaml .Values.guance_meta.podSecurityContext | nindent 12 }}
           args:
             {{/* 先追加用户允许自定义的参数，再追加 Chart 管理的元数据连接参数。 */}}
-          {{- range $key, $value := .Values.guance_meta.extraArgs }}
+          {{- range $key, $value := $metaArgs }}
             {{- if has $key $reservedArgs }}
               {{- if eq $key "meta.cluster" }}
                 {{- fail "guance_meta.extraArgs[meta.cluster] should not be set manually; use guance_meta.cluster instead" }}
@@ -70,7 +79,11 @@ spec:
                 {{- $valueToRender = printf "%.0f" $value }}
               {{- end }}
             {{- end }}
+            {{- if or (eq $key "mysql.username") (eq $key "mysql.password") }}
+            - {{ printf "--%s=%s" $key $valueToRender | quote }}
+            {{- else }}
             - --{{ $key }}={{ $valueToRender }}
+            {{- end }}
           {{- end }}
             - {{ printf "%s=%s" "--mysql.addr" (required "guance_meta.mysql.addr must be set when guance_meta.enabled=true" .Values.guance_meta.mysql.addr) | quote }}
             - {{ printf "%s=%s" "--mysql.database" .Values.guance_meta.mysql.database | quote }}
@@ -84,6 +97,7 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.hostIP
+          {{- if not $useVault }}
             - name: mysql_username
               valueFrom:
                 secretKeyRef:
@@ -94,6 +108,7 @@ spec:
                 secretKeyRef:
                   name: {{ $metadataSecretName }}
                   key: metadataMySQLPassword
+          {{- end }}
           {{- with .Values.guance_meta.env }}
           {{- toYaml . | nindent 12 }}
           {{- end }}
@@ -140,7 +155,7 @@ spec:
       securityContext:
 {{ toYaml .Values.guance_meta.securityContext | indent 8 }}
     {{- end }}
-      serviceAccountName: {{ template "guancedb.serviceAccountName" . }}
+      serviceAccountName: {{ .Values.guance_meta.serviceAccountName | default (include "guancedb.serviceAccountName" .) }}
     {{- with .Values.guance_meta.tolerations | default .Values.tolerations }}
       tolerations:
 {{ toYaml . | indent 8 }}

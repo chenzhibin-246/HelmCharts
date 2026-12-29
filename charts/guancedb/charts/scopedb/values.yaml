@@ -1,5 +1,6 @@
-# ScopeDB 子 Chart 的全局配置。父 Chart 可以通过 scopedb.global 覆盖这些值。
-global: { }
+# ScopeDB 全局滚动策略。父 Chart 的 global.alwaysRoll 可以覆盖此项。
+global:
+  alwaysRoll: false
 
 # ScopeDB 使用的 S3 兼容对象存储。endpoint、bucket 和凭据需要匹配实际环境。
 s3:
@@ -7,25 +8,44 @@ s3:
   virtualHostStyle: false
   region: us-east-1
   bucket: scopedb
+  # Enable one ScopeDB bucket per tenant (<bucketNamePrefix>-<tenantID>-<hash>).
+  # Requires BUCKET_NAME_SALT in Secret/guancedb.
+  perTenantBucket: false
+  # Bucket prefix for per-tenant ScopeDB S3 buckets (lowercase letters/digits/hyphens, no dots; max 43 chars).
+  bucketNamePrefix: "guancedb"
 
 scopeql:
-  # 是否部署 ScopeQL 查询服务。
+  # ScopeDB 0.8 不再内置 ScopeQL，请使用支持分块结果的客户端。
   enabled: false
-  image:
-    repository: pubrepo.guance.com/scopedb/scopeql
-    tag: v0.6.0
 
-# ScopeDB 工作节点组。每个节点组会生成独立的 workload 和 Service。
-# name 决定查询、写入、后台作业等职责，resources 影响并发和调度。
+# 默认节点组遵循镜像的资源配比。父 Chart 的日志和 node22 配置会整体替换此列表。
+# 元数据组限单副本，CPU 与内存（GiB）为 1:2。ingest 为 1:1，其他组至少 1:4。
+# 本地缓存需要明确的节点目录，示例不默认启用 hostPath。
 nodegroups:
-  - { name: query0,        resources: { limits: { cpu: "4", memory: "8Gi" }, requests: { cpu: "1", memory: "2Gi" } } }
-  - { name: query1,        resources: { limits: { cpu: "4", memory: "8Gi" }, requests: { cpu: "1", memory: "2Gi" } }, otlpHost: 172.16.242.2 }
-  # disk cache 使用节点的本地磁盘缓存数据和索引，减少查询时重复访问对象存储的开销。
-  - { name: large-query,   resources: { limits: { cpu: "4", memory: "8Gi" }, requests: { cpu: "1", memory: "2Gi" } }, diskCache: { enabled: true, diskBudgetGi: 2 } }
-  - { name: system-query,  resources: { limits: { cpu: "4", memory: "8Gi" }, requests: { cpu: "1", memory: "2Gi" } } }
-  - { name: job,           resources: { limits: { cpu: "8", memory: "16Gi" }, requests: { cpu: "1", memory: "2Gi" } } }
-  - { name: rollover-job,  resources: { limits: { cpu: "4", memory: "8Gi" }, requests: { cpu: "1", memory: "2Gi" } } }
-  - { name: ingest,        resources: { limits: { cpu: "4", memory: "8Gi" }, requests: { cpu: "1", memory: "2Gi" } }, autoscaling: { enabled: true, minReplicas: 1, maxReplicas: 2, targetCPUUtilizationPercentage: 60 } }
+  - name: query-meta
+    replicaCount: 1
+    resources: { limits: { cpu: "4", memory: "8Gi" }, requests: { cpu: "1", memory: "2Gi" } }
+  - name: ingest-meta
+    replicaCount: 1
+    resources: { limits: { cpu: "4", memory: "8Gi" }, requests: { cpu: "1", memory: "2Gi" } }
+  - name: query
+    replicaCount: 1
+    resources: { limits: { cpu: "4", memory: "16Gi" }, requests: { cpu: "1", memory: "2Gi" } }
+  - name: large-query
+    replicaCount: 1
+    resources: { limits: { cpu: "4", memory: "16Gi" }, requests: { cpu: "1", memory: "2Gi" } }
+  - name: system-query
+    replicaCount: 1
+    resources: { limits: { cpu: "4", memory: "16Gi" }, requests: { cpu: "1", memory: "2Gi" } }
+  - name: job
+    replicaCount: 1
+    resources: { limits: { cpu: "8", memory: "32Gi" }, requests: { cpu: "1", memory: "2Gi" } }
+  - name: rollover-job
+    replicaCount: 1
+    resources: { limits: { cpu: "4", memory: "16Gi" }, requests: { cpu: "1", memory: "2Gi" } }
+  - name: ingest
+    resources: { limits: { cpu: "4", memory: "4Gi" }, requests: { cpu: "1", memory: "2Gi" } }
+    autoscaling: { enabled: true, minReplicas: 1, maxReplicas: 2, targetCPUUtilizationPercentage: 60 }
 
 # ScopeDB 元数据升级 Job 的行为。
 metaUpgrade:
@@ -122,7 +142,7 @@ volumeMounts: [ ]
 #   mountPath: "/etc/foo"
 #   readOnly: true
 
-nodeSelector: { }
+nodeSelector: null
 
 tolerations: [ ]
 

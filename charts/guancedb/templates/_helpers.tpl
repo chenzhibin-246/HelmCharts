@@ -265,6 +265,16 @@ We truncate at 63 chars because some Kubernetes name fields are limited to this 
 {{- end -}}
 {{- end -}}
 
+{{- define "guancedb.alwaysRollAnnotation" -}}
+{{- $alwaysRoll := .Values.alwaysRoll -}}
+{{- if hasKey .Values.global "alwaysRoll" -}}
+{{- $alwaysRoll = .Values.global.alwaysRoll -}}
+{{- end -}}
+{{- if $alwaysRoll -}}
+always-roll: {{ randAlpha 16 | quote }}
+{{- end -}}
+{{- end -}}
+
 {{- define "guancedb.guance_meta.secretName" -}}
 {{- if .Values.guance_meta.secret.name -}}
 {{- .Values.guance_meta.secret.name | trunc 63 | trimSuffix "-" -}}

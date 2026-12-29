@@ -10,8 +10,13 @@
 # 业务环境建议使用 values-logs.yaml 或 values-metrics.yaml 作为覆盖文件。
 
 global:
-  # 所有没有单独指定 storageClass 的 PVC 默认使用该 StorageClass。
+  # 打开 global.alwaysRoll 后，每次部署都滚动 GuanceDB 组件和 ScopeDB 节点组。
+  # alwaysRoll: false
+  # 未单独指定 storageClass 的 PVC 默认使用该存储类。
   storageClass: ''
+
+# 兼容仅滚动 GuanceDB 的旧开关。配置 global.alwaysRoll 时以全局值为准。
+alwaysRoll: false
 
 # 全局默认调度规则。组件自身设置后会覆盖这里的值。
 nodeSelector: {}
@@ -66,6 +71,8 @@ ingress:
 guance_select:
   # -- Enable deployment of guance-select component. Can be deployed as Deployment(default) or StatefulSet
   enabled: true
+  # -- Existing ServiceAccount for guance-select. Set a dedicated account when granting Vault access.
+  serviceAccountName: ''
   # -- guance-select container name
   name: guance-select
   strategy:
@@ -91,6 +98,10 @@ guance_select:
   timezone: Asia/Shanghai
   # -- Required when scopedb.enabled=true. ScopeDB cluster tenancy. `shared` is for clusters serving many tenants. `dedicated` is for clusters dedicated to a few tenants.
   tenancy: ''
+  scopedbResultCache:
+    # 启用 ScopeDB 时默认在 guance-select 副本之间共享结果缓存。
+    # Defaults to 256 MiB of cache capacity per replica. Set to false to opt out.
+    enabled: true
   # Extra command line arguments for guance-select component
   extraArgs:
     envflag.enable: 'true'
@@ -511,6 +522,8 @@ guance_insert:
 guance_meta:
   # -- Enable deployment of guance-meta component. Disabled by default because it depends on external MySQL and Kodo.
   enabled: false
+  # 使用 Vault 时可指定独立的 ServiceAccount。
+  serviceAccountName: ''
   # guance-meta、insert、select、storage 共享的元数据 cluster 标识。
   # 留空时使用 default，多套 GuanceDB 业务共用 guance-meta 时必须为每套业务设置唯一值。
   cluster: ''
@@ -532,7 +545,8 @@ guance_meta:
   fullnameOverride: ''
   automountServiceAccountToken: true
   timezone: Asia/Shanghai
-  # Extra command line arguments for guance-meta component. Do not set mysql.addr/mysql.database/kodo.endpoint/meta.cluster here.
+  # Extra command line arguments for guance-meta. Use mysql.username and mysql.password here only as a pair of vault:// references.
+  # Set mysql.addr, mysql.database, kodo.endpoint and cluster in their dedicated values.
   extraArgs:
     envflag.enable: 'true'
     loggerFormat: json
@@ -573,7 +587,7 @@ guance_meta:
     # -- Enable embedded management UI static files served by guance-meta.
     enabled: true
   secret:
-    # -- Existing Secret name. The Secret must be created before installing this chart.
+    # -- Existing Secret name for MySQL credentials when Vault references are unset.
     # Required keys: metadataMySQLUsername, metadataMySQLPassword.
     # Defaults to the guance-meta fullname when empty.
     name: ''
@@ -621,6 +635,8 @@ guance_meta:
 guance_storage:
   # -- Enable deployment of guance-storage component. StatefulSet is used
   enabled: true
+  # -- Existing ServiceAccount for guance-storage. Set a dedicated account when granting Vault access.
+  serviceAccountName: ''
   # -- guance-storage container name
   name: guance-storage
   image:
@@ -639,6 +655,39 @@ guance_storage:
   env: []
   # -- Data retention period. Supported values 1w, 1d, number without measurement means month, e.g. 2 = 2month
   retentionPeriod: 2y
+  # 指标冷热分层默认关闭。启用前请核对对象存储桶、区域、访问方式与凭据。
+  # See docs/Deployment Metricstore Cold Storage.md for operator guide, architecture, and FAQ.
+  coldStorage:
+    # -- Enable background cold tiering of old big parts and pruned monthly indexDBs to S3/OSS.
+    # For rollback without losing read access to already-tiered months, set enabled: false while keeping bucket/endpoint set.
+    enabled: false
+    # -- S3-compatible endpoint URL (e.g. https://oss-cn-hangzhou-internal.aliyuncs.com or http://minio:9000).
+    endpoint: ''
+    # -- Use virtual-host-style S3 addressing (required by endpoints such as Volcengine TOS and Aliyun OSS).
+    virtualHostStyle: false
+    # -- Target S3/OSS bucket name.
+    bucket: ''
+    # -- Object key prefix inside bucket.
+    prefix: guancedb-metrics
+    # -- S3 region (e.g. cn-hangzhou or us-east-1).
+    region: ''
+    # -- Local hot retention for big parts (monthly indexDB tiers after hotRetention + 7d).
+    hotRetention: 30d
+    # -- Local disk cache path for on-demand cold indexDBs. Defaults to <storageDataPath>/cold_cache (or cacheVolume.mountPath if cacheVolume.enabled).
+    cachePath: ''
+    # -- Max local disk bytes for cold indexDB LRU cache (e.g. 50GiB).
+    cacheMaxBytes: 50GiB
+    # -- Optional existing Kubernetes Secret containing S3 credentials (omit when using IRSA/RRSA/instance role or Vault references in guance_storage.extraArgs).
+    existingSecret: ''
+    # -- Secret key for AWS_ACCESS_KEY_ID when existingSecret is set.
+    accessKeyIDKey: AWS_ACCESS_KEY_ID
+    # -- Secret key for AWS_SECRET_ACCESS_KEY when existingSecret is set.
+    secretAccessKeyKey: AWS_SECRET_ACCESS_KEY
+    # -- Optional dedicated emptyDir volume for cold index cache (recommended to isolate cache from hot PVC).
+    cacheVolume:
+      enabled: false
+      mountPath: /cold-cache
+      sizeLimit: ''
   # Additional guance-storage container arguments. Extra command line arguments for guance-storage component
   extraArgs:
     retentionFilters.config: http://kodo.forethought-kodo:9527/v1/workspace_retention
@@ -856,6 +905,9 @@ doris:
   # 使用 Doris 作为日志数据源时启用。不能和 scopedb 同时启用。
   enabled: false
   feIPs: []
+  # 引用当前命名空间已有 Secret，需包含 dorisRootPassword 和 dorisUserReadPassword。
+  existingSecret: ''
+  # Passwords used when existingSecret is empty.
   rootPassword: ''
   userReadPassword: ''
   # memory size for cache data
@@ -864,6 +916,7 @@ doris:
 scopedb:
   # 启用 vendored ScopeDB 子 Chart。启用后 guance_select.tenancy 必须设置。
   enabled: false
+  # ScopeDB loads this Secret as server configuration. Keep the tenant bucket salt in Secret/guancedb.
   fullnameOverride: scopedb
 
 guance_throttler:

@@ -1,4 +1,4 @@
-{{/* guance-select 的无头 Service，供查询客户端和组件发现。 */}}
+{{/* Select 查询入口。开启结果缓存且主服务非无头时，另建无头服务用于副本发现。 */}}
 {{- if .Values.guance_select.enabled -}}
 apiVersion: v1
 kind: Service
@@ -49,4 +49,23 @@ spec:
   selector:
     {{- include "guancedb.guance_select.matchLabels" . | nindent 4 }}
   type: "{{ .Values.guance_select.service.type }}"
+{{- $resultCache := .Values.guance_select.scopedbResultCache }}
+{{- if and .Values.scopedb.enabled $resultCache.enabled (ne .Values.guance_select.service.clusterIP "None") }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "guancedb.guance_select.fullname" . }}-headless
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "guancedb.guance_select.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  ports:
+    - name: http
+      port: 8481
+      targetPort: http
+  selector:
+    {{- include "guancedb.guance_select.matchLabels" . | nindent 4 }}
+{{- end }}
 {{- end }}

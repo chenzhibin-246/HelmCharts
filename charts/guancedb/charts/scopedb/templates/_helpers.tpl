@@ -25,17 +25,6 @@ If release name contains chart name it will be used as a full name.
 {{- end }}
 
 {{/*
-Create ScopeQL name as <scopedb.fullname>-scopeql or just scopeql if scopedb.fullname is scopedb
-*/}}
-{{- define "scopeql.fullname" -}}
-{{- if eq (include "scopedb.fullname" .) "scopedb" }}
-{{- printf "scopeql" }}
-{{- else }}
-{{- printf "%s-scopeql" (include "scopedb.fullname" .) }}
-{{- end }}
-{{- end }}
-
-{{/*
 Create chart name and version as used by the chart label.
 */}}
 {{- define "scopedb.chart" -}}
@@ -54,25 +43,12 @@ app.kubernetes.io/version: {{ $.Values.image.tag | default .Chart.AppVersion | q
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
-{{- define "scopeql.labels" -}}
-helm.sh/chart: {{ include "scopedb.chart" . }}
-{{ include "scopeql.selectorLabels" . }}
-app.kubernetes.io/version: {{ .Values.scopeql.image.tag }}
-app.kubernetes.io/managed-by: {{ .Release.Service }}
-{{- end }}
-
 {{/*
 Selector labels
 */}}
 {{- define "scopedb.selectorLabels" -}}
 app.kubernetes.io/name: {{ include "scopedb.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
-{{- end }}
-
-{{- define "scopeql.selectorLabels" -}}
-app.kubernetes.io/name: {{ include "scopeql.fullname" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
-app.kubernetes.io/component: {{ include "scopeql.fullname" $ }}
 {{- end }}
 
 {{/*
@@ -87,11 +63,11 @@ Create the name of the service account to use
 {{- end }}
 
 {{/*
-Validate CPU:Memory ratio is 1:2
+Validate limits by role: ingest 1:1, *meta 1:2, other groups at least 4 GiB per core.
 Only handles CPU format like "16" and memory format like "32Gi", fails for other formats or missing limits
 */}}
 {{- define "scopedb.validateCpuMemoryRatio" -}}
-{{- $resources := .resources -}}
+{{- $resources := .resources | default dict -}}
 {{- if not $resources.limits -}}
   {{- fail "scopedb.nodegroups.[].resources.limits is required" -}}
 {{- end -}}
@@ -135,3 +111,15 @@ which the VCI admission webhook forbids behind a NodePort Service.
 {{- define "scopedb.hasServiceExclusion" -}}
 {{- range .Values.nodegroups }}{{- if .dedicatedService }}true{{- end }}{{- end }}
 {{- end }}
+
+{{- define "scopedb.stayOn05" -}}
+To stay on ScopeDB 0.5.x, use oci://pubrepo.jiagouyun.com/guancedb/guancedb:1.2.1
+{{- end -}}
+
+{{- define "scopedb.imageTag" -}}
+{{- $tag := .Values.image.tag | default .Chart.AppVersion -}}
+{{- if not (semverCompare ">=0.8.0-0 <0.9.0-0" $tag) -}}
+{{- fail (printf "The ScopeDB 0.8 chart requires a 0.8 image, got %q. %s" $tag (include "scopedb.stayOn05" .)) -}}
+{{- end -}}
+{{- $tag -}}
+{{- end -}}

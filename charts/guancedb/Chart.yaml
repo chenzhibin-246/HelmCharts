@@ -1,13 +1,17 @@
 apiVersion: v2
-appVersion: v1.58.5
+appVersion: v1.61.5
 dependencies:
 - condition: scopedb.enabled
   name: scopedb
   repository: file://charts/scopedb
-  version: 0.1.0
+  version: 0.2.0
 description: GuanceDB
 icon: https://guance.com/images/footer/logo.png
 name: guancedb
+annotations:
+  helmcharts.guance/upstream-version: "1.3.0"
+  helmcharts.guance/upstream-oci-digest: "sha256:0be8685117eea26508a4f5fab126b18a96f753104939f9512d49846e212509d4"
 sources:
+- oci://pubrepo.guance.com/guancedb/guancedb
 - https://pubrepo.jiagouyun.com/chartrepo/guancedb
-version: 1.2.1-helm4.1
+version: 1.3.0-helm4.1

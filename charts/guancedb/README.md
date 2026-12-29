@@ -1,8 +1,38 @@
 # GuanceDB Helm Chart
 
-This maintained copy is based on OCI chart `guancedb` version `1.2.1` and keeps the original `pubrepo.guance.com` image repositories. It updates deprecated Kubernetes API versions for Helm 4 and current Kubernetes releases. The original OCI download remains under `guancedb-oci-download/guancedb/guancedb`.
+本仓库维护版为 `1.3.0-helm4.1`。基于观测云官方 GuanceDB 1.3.0 的 OCI 包，保留官方镜像仓库和日志、指标、node22 三份配置。下文命令从仓库根目录执行。
 
-The `scopedb` chart is vendored under `charts/scopedb` and is loaded as a local subchart. It is intentionally kept in the chart tree so `helm lint`, `helm template`, and `helm package` work without a registry dependency.
+| 组件 | 旧版 | 本版 |
+| --- | --- | --- |
+| 父 Chart | `1.2.1-helm4.1` | `1.3.0-helm4.1` |
+| GuanceDB Insert、Select、Storage、Meta | `v1.58.5` | `v1.61.5` |
+| ScopeDB 子 Chart | `0.1.0` | `0.2.0` |
+| ScopeDB 镜像 | `v0.5.34` | `v0.8.3` |
+
+**已有 ScopeDB 0.5 的环境请先阅读[停机升级步骤](#scopedb-停机升级)。** 该路径涉及元数据和通信协议变化，不能直接滚动升级。仍需运行 0.5 的环境请使用 [旧包](../../packages/node22/guancedb-1.2.1-helm4.1.tgz)。切勿把 `deployedVersion` 填成尚未部署的目标版本来绕过检查。
+
+### 获取和校验
+
+- [维护版安装包](../../packages/node22/guancedb-1.3.0-helm4.1.tgz) · [SHA-256 校验文件](../../packages/node22/guancedb-1.3.0-helm4.1.tgz.sha256)
+- 官方来源为 `oci://pubrepo.guance.com/guancedb/guancedb`，版本 `1.3.0`。OCI 清单摘要为 `sha256:0be8685117eea26508a4f5fab126b18a96f753104939f9512d49846e212509d4`。
+- 已内置 `charts/scopedb`。源码和压缩包都可以离线渲染，无需另外下载依赖。镜像、存储和凭据需按实际环境准备。包内只保留 Secret 示例，不包含环境专用的 SOPS 密文。
+
+```bash
+(cd packages/node22 && shasum -a 256 -c guancedb-1.3.0-helm4.1.tgz.sha256)
+chart=./packages/node22/guancedb-1.3.0-helm4.1.tgz
+helm lint --strict "$chart"
+helm template guancedb "$chart" -n guancedb -f ./charts/guancedb/values-logs.yaml
+helm template guancedb-metrics "$chart" -n guancedb -f ./charts/guancedb/values-metrics.yaml
+helm template guancedb "$chart" -n guancedb \
+  -f ./charts/guancedb/values-logs.yaml -f ./charts/guancedb/values-node22.yaml
+```
+
+### 本次变化
+
+- GuanceDB 新增指标冷热分层、结果缓存、滚动更新开关、Doris 外部 Secret 和部分组件的 Vault 凭据引用。冷热分层默认关闭，启用 ScopeDB 时默认启用 Select 结果缓存。
+- ScopeDB 0.8 采用新的 Secret 键、HTTP 健康检查和停机升级 Job。旧内置 ScopeQL 模板已移除。节点组不再单独设置镜像，统一使用 `scopedb.image.tag`。
+- 保留 `autoscaling/v2`、`policy/v1` 和数值参数兼容处理。修复可选节点组字段缺失时旧版模板引擎报错的问题，HPA 根据实际工作负载类型选择扩缩目标。
+- 子 Chart 默认节点组包含 `query-meta` 和 `ingest-meta`，示例资源满足各自的 CPU 与内存配比。默认不启用需要节点目录的本地缓存。日志和 node22 配置仍使用各自的节点组列表。
 
 ## 常用配置
 
@@ -60,6 +90,12 @@ Redis 使用 TLS 时（`guance_select.extraArgs` 中的 `search.queryQueue.redis
 ### 2. 准备 Helm values 文件
 
 ```yaml
+global:
+  # 开启后，每次 Helm 部署都会滚动更新 GuanceDB 和 ScopeDB nodegroup。
+  alwaysRoll: false
+scopedb:
+  # ScopeDB 会将同名 Secret 的所有键作为启动配置加载。
+  fullnameOverride: scopedb
 guance_select:
   # 海外集群需要指定时区，格式如：
   timezone: Asia/Shanghai
@@ -119,15 +155,23 @@ guance_insert:
     doris.cacheDataPath: /cache
 ```
 
-### 3. 创建 Secret：
+### 3. 创建 Secret
 
-`guance_meta` 的 Secret 不会由 Helm chart 创建。启用 `guance_meta.enabled=true` 前，需要先在集群中创建对应 Secret。
+`doris.enabled=true` 时，可将 release 所在命名空间中已有的 Secret 名称填入
+`doris.existingSecret`。Secret 需要包含 `dorisRootPassword`（guance-insert）和
+`dorisUserReadPassword`（guance-select）。留空时，chart 使用 `doris.rootPassword` 和
+`doris.userReadPassword` 生成 Secret。
+
+已有 Doris release 改用 `doris.existingSecret` 前，请先用现有凭据创建一个新名称的 Secret。
+Helm 升级会移除 chart 之前生成的 Secret。
+
+`guance_meta` 默认使用已有 Kubernetes Secret。选择此方式时，请在启用 `guance_meta.enabled=true` 前创建对应 Secret。也可以[从 Vault 读取 MySQL 凭据](#从-vault-读取凭据)。
 
 ```yaml
 apiVersion: v1
 kind: Secret
 metadata:
-  # guance_meta.enabled=true 时需要；如果未设置 guance_meta.secret.name，则使用 guance-meta 的 fullname
+  # 使用 Secret 提供 MySQL 凭据时需要；名称默认取 guance-meta 的 fullname
   name: guance-meta
 stringData:
   metadataMySQLUsername: ""
@@ -139,35 +183,49 @@ metadata:
   name: scopedb
 stringData:
   # 密码需要 percent-encoding：https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS
-  SERVER_META_SERVICE_URL: "postgres://scopedb:[password]@[host]:[port]/scopedb_meta"
-  SERVER_DEFAULT_STORAGE_ACCESS_KEY_ID: ""
-  SERVER_DEFAULT_STORAGE_SECRET_ACCESS_KEY: ""
+  META_SERVICE_URL: "postgres://scopedb:[password]@[host]:[port]/scopedb_meta"
+  STORAGE_ACCESS_KEY_ID: ""
+  STORAGE_SECRET_ACCESS_KEY: ""
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: guancedb
+stringData:
+  # 仅按租户拆分存储桶时需要。首次设置后保持盐值固定。
+  BUCKET_NAME_SALT: ""
 ```
+
+默认日志配置引用 `guance-meta-secret` 和 `scopedb`。叠加 `values-node22.yaml` 后，ScopeDB Secret 名称变为 `scopedb-logs`，需与 `scopedb.fullnameOverride` 一致。参见 [guance-meta 示例](secrets/guance-meta-secret.example.yaml) 和 [ScopeDB 0.8 示例](secrets/scopedb-logs.example.yaml)。示例中的占位符需替换，注释中的 `stringData` 需按说明启用。
+
+**原有 `scopedb-logs.sops.yaml` 仍是 0.5 的密文，禁止直接用于 0.8。** 由有权限的运维人员在受信环境使用 SOPS 编辑并重新加密。不要直接修改密文的键名或提交明文。迁移时保持原 PostgreSQL 数据库、对象存储地址、存储桶与密钥值，按下表调整键名。
+
+| ScopeDB 0.5 旧键 | ScopeDB 0.8 新键 |
+| --- | --- |
+| `SERVER_META_SERVICE_URL` | `META_SERVICE_URL` |
+| `SERVER_DEFAULT_STORAGE_ACCESS_KEY_ID` | `STORAGE_ACCESS_KEY_ID` |
+| `SERVER_DEFAULT_STORAGE_SECRET_ACCESS_KEY` | `STORAGE_SECRET_ACCESS_KEY` |
 
 ### 4. 安装
-
-```shell
-helm -n guancedb install guancedb oci://pubrepo.jiagouyun.com/guancedb/guancedb --dependency-update -f values.yaml
-```
 
 仓库内提供两份可独立传给 Helm 的业务 values 文件。
 
 - 日志业务使用 [`values-logs.yaml`](values-logs.yaml)。该 profile 部署 `guance-meta`、GuanceDB Insert、GuanceDB Select 和 ScopeDB。它关闭本地 `guance-storage`，并保留 ScopeDB 的节点组、S3 和时间索引配置。
 - 指标业务使用 [`values-metrics.yaml`](values-metrics.yaml)。该 profile 关闭 ScopeDB，部署独立的 `guance-storage`，并通过 `guance_meta.externalURL` 连接日志业务的 `guance-meta`。日志业务建议使用 release 名 `guancedb`，这样指标 profile 中的默认元数据地址可以直接解析。
 
-先部署日志业务，再部署指标业务。
+先部署日志业务，再部署指标业务。下例适用于首次安装。请先将示例配置中的 MySQL、Storage、Kodo、OTLP、S3 和存储类替换为本环境的实际值。
 
 ```shell
-helm upgrade --install guancedb ./charts/guancedb \
+helm install guancedb ./charts/guancedb \
   --namespace guancedb --create-namespace \
   -f ./charts/guancedb/values-logs.yaml
 
-helm upgrade --install guancedb-metrics ./charts/guancedb \
+helm install guancedb-metrics ./charts/guancedb \
   --namespace guancedb --create-namespace \
   -f ./charts/guancedb/values-metrics.yaml
 ```
 
-两份 profile 都保留了原始镜像仓库配置。部署前需要把占位的 MySQL、Kodo、OTLP、ScopeDB S3 和 StorageClass 参数替换成目标环境的实际值。
+`values-node22.yaml` 是日志环境的增量参数，必须跟在 `values-logs.yaml` 之后。它使用 `nfs-csi` 和指定节点组，不建议直接复用其中的地址到其他环境。
 
 ### 配置项速查
 
@@ -246,8 +304,6 @@ guance_meta:
   成为 capable 执行者；未启用前注册到该数据集的查询不会被任何节点执行。
 - 三套参数（启动快照/动态参数/租户配置）按 cluster 完全隔离。
 
-详细语义见 `docs/Deployment StreamAggr Pinned Registration.md` 的「多集群共享部署」章节。
-
 #### cluster 维度升级顺序（硬约束）
 
 - **meta 先行**：先升级/部署带 cluster 维度的 guance-meta（三表迁移 + API 兼容回退），再滚动升级组件，最后升级 UI。
@@ -260,16 +316,157 @@ guance_meta:
 
 ## 升级
 
-```shell
-helm -n guancedb upgrade guancedb oci://pubrepo.jiagouyun.com/guancedb/guancedb \
-  --dependency-update -f values.yaml \
-  --set scopedb.deployedVersion=$(kubectl -n guancedb get svc/scopedb -o jsonpath="{.metadata.labels.app\.kubernetes\.io/version}")
+先备份部署参数、数据库与 Secret，再核对当前的镜像版本和存储。仅部署指标且未启用 ScopeDB 时，无需执行 ScopeDB 的停机迁移。若使用外部 guance-meta，请确认它已先行升级。
+
+### ScopeDB 0.8 适配
+
+- 已在 0.8 系列内时，按实际 Service 名读取当前版本，传给 `scopedb.deployedVersion`。node22 使用 `scopedb-logs`，默认日志配置使用 `scopedb`。示例中的 `site.yaml` 代表已经核对的完整现场覆盖参数，需复用原有的存储、Secret 及节点组。
+- 从 0.5、0.6 或 0.7 迁移到 0.8 时，必须按下节停机升级。移除 `scopedb.env` 及节点组中废弃的 `SCOPEDB_CONFIG_RESOURCE_*`、节点组单独的 `image` 和旧的异步查询开关 `scopeDB.enableAsyncScan`。确认 `scopedb.scopeql.enabled=false`。
+- 升级前请遵从上游对元数据版本的限制。从 0.5 迁移失败时，只有元数据 v21 可中止并恢复 0.5。v22 和 v23 不可直接回退镜像，请先按上游版本要求处理并核对备份。
+
+同一 0.8 系列内升级示例：
+
+```bash
+service_name=scopedb
+current=$(kubectl -n guancedb get service "$service_name" -o jsonpath='{.metadata.labels.app\.kubernetes\.io/version}')
+test -n "$current" && helm upgrade guancedb ./charts/guancedb -n guancedb \
+  -f ./site.yaml --set-string scopedb.deployedVersion="$current"
 ```
 
-如果报错「ScopeDB ^0.1.xxx requires offline meta upgrade」，执行
-```shell
-kubectl -n guancedb scale --replicas=0 deploy,sts -l app.kubernetes.io/name=scopedb
-helm -n guancedb upgrade guancedb oci://pubrepo.jiagouyun.com/guancedb/guancedb \
-  --dependency-update -f values.yaml \
-  --set scopedb.metaUpgrade.offline=true
+### ScopeDB 停机升级
+
+迁移前先暂停写入和查询，确认受影响的租户及维护窗口。下列命令会改变线上副本数和元数据，仅用于已确认的维护操作。
+
+Helm 提示 `requires offline meta upgrade` 时执行以下步骤。示例的命名空间和 release 均为 `guancedb`。
+
+1. ComputePilot 托管节点组须先部署支持维护模式的版本，再执行 `compute-pilot -config "$COMPUTE_PILOT_CONFIG" -drain-workload "$COMPUTE_PILOT_WORKLOAD" -wait`。
+2. 外部托管节点组的目标副本数非 0 时退出。否则保存副本数，将其余节点组缩到 0，等待所有 ScopeDB Pod 退出。重试沿用原快照。需 `jq`。
+
+   ```shell
+   SCOPEDB_SELECTOR='app.kubernetes.io/name=scopedb,app.kubernetes.io/instance=guancedb'
+   external_workloads=$(
+     set -o pipefail
+     helm -n guancedb get values guancedb --all -o json |
+       jq -c '.scopedb | (.fullnameOverride // "" | if . == "" then "guancedb-scopedb" else . end |
+         .[0:63] | sub("-$"; "")) as $prefix |
+         [.nodegroups[] | select(.replicasManagedExternally == true) | $prefix + "-" + .name]'
+   ) &&
+   current_replicas=$(
+     set -o pipefail
+     kubectl -n guancedb get deploy,sts -l "$SCOPEDB_SELECTOR" -o json |
+       jq -er --argjson external "$external_workloads" '
+         .items[] | .metadata.name as $name | (.spec.replicas // 1) as $replicas |
+         if ($external | index($name)) != null and $replicas != 0 then
+           error("\(.kind)/\($name) is externally managed and has \($replicas) desired replicas. Drain it before retrying.")
+         else
+           "\(.kind)/\($name) \($replicas)"
+         end'
+   ) &&
+   if [ -z "${SCOPEDB_REPLICAS:-}" ]; then
+     SCOPEDB_REPLICAS=$(mktemp ./scopedb-replicas.XXXXXX) &&
+     printf '%s\n' "$current_replicas" > "$SCOPEDB_REPLICAS" &&
+     printf 'ScopeDB replica snapshot: %s\n' "$SCOPEDB_REPLICAS"
+   fi &&
+   (
+     test -s "$SCOPEDB_REPLICAS" || exit 1
+     while read -r target replicas; do
+       if [ "$replicas" -gt 0 ]; then
+         current=$(kubectl -n guancedb get "$target" -o jsonpath='{.spec.replicas}') || exit 1
+         if [ "$current" -gt 0 ]; then
+           kubectl -n guancedb scale "$target" --current-replicas="$current" --replicas=0 || exit 1
+         fi
+       fi
+     done < "$SCOPEDB_REPLICAS"
+   ) &&
+   kubectl -n guancedb wait --for=delete pod -l "$SCOPEDB_SELECTOR" --timeout=5m
+   ```
+
+3. 确认 PostgreSQL 中 ScopeDB 会话和锁均已释放，建立停写后的恢复点。按[凭据迁移表](#3-创建-secret)修改同名 Secret 并更新现场参数。确认所有节点停机后才能启用离线迁移。
+
+   ```shell
+   helm -n guancedb upgrade guancedb ./charts/guancedb \
+     -f ./site.yaml \
+     --set scopedb.metaUpgrade.disable=false --set scopedb.metaUpgrade.offline=true
+   ```
+
+4. Helm 成功后核对工作负载及镜像，按原快照或控制器恢复副本。离线迁移参数仅用于本次维护，完成后请恢复正常配置。
+
+   ```shell
+   (
+     test -s "$SCOPEDB_REPLICAS" || exit 1
+     while read -r target replicas; do
+       if [ "$replicas" -gt 0 ]; then
+         current=$(kubectl -n guancedb get "$target" -o jsonpath='{.spec.replicas}') || exit 1
+         if [ "$current" = 0 ]; then
+           kubectl -n guancedb scale "$target" --current-replicas=0 --replicas="$replicas" || exit 1
+         fi
+       fi
+     done < "$SCOPEDB_REPLICAS"
+   )
+   ```
+
+5. 验证版本、健康和读写。通过后，若步骤 1 排空了节点组，执行 `compute-pilot -config "$COMPUTE_PILOT_CONFIG" -resume-workload "$COMPUTE_PILOT_WORKLOAD"`。
+
+失败时维持停机，检查迁移 Job、镜像和 `SELECT max(version) FROM meta_version;`。按目标版本的恢复说明处理。
+
+### guance-storage 指标冷热分离（S3 / OSS / MinIO）
+
+默认关闭（`guance_storage.coldStorage.enabled: false`）。开启后 `guance-storage` 自动将超过 `hotRetention` 的 `data/big` 与超过 `hotRetention + 7d` 的裁剪压缩月索引冷迁至 S3 兼容对象存储，冷月按需加载至本地有界 LRU 缓存。
+
+```yaml
+guance_storage:
+  coldStorage:
+    enabled: true
+    endpoint: https://oss-cn-hangzhou-internal.aliyuncs.com
+    virtualHostStyle: true   # 阿里云 OSS / 火山 TOS 需设为 true；MinIO/RustFS 保持 false
+    bucket: guancedb-metrics-cold
+    prefix: guancedb-metrics
+    region: cn-hangzhou
+    hotRetention: 30d
+    cacheMaxBytes: 50GiB
+    existingSecret: guance-cold-s3-creds
+    cacheVolume:
+      enabled: true
+      mountPath: /cold-cache
+      sizeLimit: 60Gi
+```
+
+- **安全回滚**：只需将 `guance_storage.coldStorage.enabled` 改为 `false`，**保留 `bucket` / `endpoint` / `existingSecret`**，即可停止新冷迁同时保持已冷迁月份完全可读。
+- 完整工作原理、监控告警、回滚 SOP 与 FAQ 见 `docs/Deployment Metricstore Cold Storage.md`。
+
+### 从 Vault 读取凭据
+
+```yaml
+guance_select:
+  serviceAccountName: guance-select
+  extraArgs:
+    scopeDB.storage.accessKeyID: "vault://guancedb/scopeDB.storage#accessKeyID"
+    scopeDB.storage.secretAccessKey: "vault://guancedb/scopeDB.storage#secretAccessKey"
+  env:
+    - name: VAULT_ADDR
+      value: https://vault.example.com
+    - name: VAULT_ROLE
+      value: guance-select
+
+guance_meta:
+  serviceAccountName: guance-meta
+  extraArgs:
+    mysql.username: "vault://guancedb/mysql#username"
+    mysql.password: "vault://guancedb/mysql#password"
+  env:
+    - name: VAULT_ADDR
+      value: https://vault.example.com
+    - name: VAULT_ROLE
+      value: guance-meta
+
+guance_storage:
+  serviceAccountName: guance-storage
+  extraArgs:
+    storage.coldStorage.accessKeyID: "vault://guancedb/storage.coldStorage#accessKeyID"
+    storage.coldStorage.secretAccessKey: "vault://guancedb/storage.coldStorage#secretAccessKey"
+  env:
+    - name: VAULT_ADDR
+      value: https://vault.example.com
+    - name: VAULT_ROLE
+      value: guance-storage
 ```

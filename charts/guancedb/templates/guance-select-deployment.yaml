@@ -5,7 +5,18 @@ guance-select 使用 Deployment 提供无状态查询副本。
 {{- if .Values.guance_select.enabled -}}
 {{- $selectArgs := .Values.guance_select.extraArgs | default dict -}}
 {{- $guanceSelectTenancy := "" -}}
+{{- $scopedbS3 := .Values.scopedb.s3 | default dict -}}
+{{- $perTenantBucket := or $scopedbS3.perTenantBucket (hasKey $selectArgs "scopeDB.storage.perTenantBucket") -}}
+{{- $vaultAccessKey := hasPrefix "vault://" (toString (index $selectArgs "scopeDB.storage.accessKeyID")) -}}
+{{- $vaultSecretKey := hasPrefix "vault://" (toString (index $selectArgs "scopeDB.storage.secretAccessKey")) -}}
+{{- if ne $vaultAccessKey $vaultSecretKey -}}
+  {{- fail "configure both ScopeDB storage keys as Vault references in guance_select.extraArgs" -}}
+{{- end -}}
+{{- $resultCache := .Values.guance_select.scopedbResultCache -}}
 {{- if .Values.scopedb.enabled -}}
+  {{- if has (lower (toString (index $selectArgs "scopeDB.enableAsyncScan"))) (list "1" "t" "true") -}}
+    {{- fail "Remove guance_select.extraArgs[\"scopeDB.enableAsyncScan\"] before deploying ScopeDB 0.8." -}}
+  {{- end -}}
   {{- $guanceSelectTenancy = required "guance_select.tenancy must be set to shared or dedicated" .Values.guance_select.tenancy -}}
   {{- if not (has $guanceSelectTenancy (list "shared" "dedicated")) -}}
     {{- fail (printf "guance_select.tenancy must be shared or dedicated, got %q" $guanceSelectTenancy) -}}
@@ -54,7 +65,7 @@ spec:
   template:
     metadata:
       annotations:
-        {{ if .Values.alwaysRoll }}always-roll: {{ randAlpha 4 | quote }}{{ end }}
+        {{- include "guancedb.alwaysRollAnnotation" . | nindent 8 }}
         {{- if .Values.useDeprecatedDatakitAnnotation }}
         {{- include "guancedb.datakitAnnotationDeprecated" "8481" | nindent 8 }}
         {{- end }}
@@ -88,6 +99,14 @@ spec:
             {{/* Select 先发现 Storage 和 Insert，再追加 Doris、ScopeDB、Redis 与 meta 参数。 */}}
             - --otel.endpoint=http://%{HOST_IP}:9529/otel
             - {{ printf "%s=%s" "--cacheDataPath" .Values.guance_select.cache.mountPath | quote}}
+          {{- if and .Values.scopedb.enabled $resultCache.enabled }}
+            - --scopeDB.resultCache.enabled=true
+            {{- $peerService := include "guancedb.guance_select.fullname" . }}
+            {{- if ne .Values.guance_select.service.clusterIP "None" }}
+              {{- $peerService = printf "%s-headless" $peerService }}
+            {{- end }}
+            - {{ printf "--scopeDB.resultCache.peerService=%s" $peerService | quote }}
+          {{- end }}
           {{- if and .Values.guance_storage.enabled (not .Values.guance_select.suppressStorageFQDNsRender) }}
           {{- include "guancedb.guance_select.guance_storage-pod-fqdn" . | nindent 12 }}
           {{- end }}
@@ -113,6 +132,29 @@ spec:
             {{ end -}}
             - --scopeDB.node={{ .Values.scopedb.fullnameOverride }}
             - --search.scopeDB.enableDedicatedTenancy={{ eq $guanceSelectTenancy "dedicated" }}
+          {{- if $perTenantBucket }}
+            {{- if not (hasKey $selectArgs "scopeDB.storage.type") }}
+            - --scopeDB.storage.type=s3
+            {{- end }}
+            {{- if and $scopedbS3.endpoint (not (hasKey $selectArgs "scopeDB.storage.endpoint")) }}
+            - --scopeDB.storage.endpoint={{ $scopedbS3.endpoint }}
+            {{- end }}
+            {{- if and $scopedbS3.region (not (hasKey $selectArgs "scopeDB.storage.region")) }}
+            - --scopeDB.storage.region={{ $scopedbS3.region }}
+            {{- end }}
+            {{- if and $scopedbS3.bucket (not (hasKey $selectArgs "scopeDB.storage.bucket")) }}
+            - --scopeDB.storage.bucket={{ $scopedbS3.bucket }}
+            {{- end }}
+            {{- if and (hasKey $scopedbS3 "virtualHostStyle") (not (hasKey $selectArgs "scopeDB.storage.virtualHostStyle")) }}
+            - --scopeDB.storage.virtualHostStyle={{ $scopedbS3.virtualHostStyle }}
+            {{- end }}
+            {{- if and $scopedbS3.perTenantBucket (not (hasKey $selectArgs "scopeDB.storage.perTenantBucket")) }}
+            - --scopeDB.storage.perTenantBucket=true
+            {{- end }}
+            {{- if and $scopedbS3.bucketNamePrefix (not (hasKey $selectArgs "scopeDB.storage.bucketNamePrefix")) }}
+            - --scopeDB.storage.bucketNamePrefix={{ $scopedbS3.bucketNamePrefix }}
+            {{- end }}
+          {{- end }}
           {{- if (eq 1 (len .Values.scopedb.nodegroups)) }}
             - --scopeDB.nodegroup.ctl=default
             - --scopeDB.nodegroup.job=default
@@ -151,20 +193,22 @@ spec:
 
           {{- if and .Values.scopedb.enabled }}
             {{- range $i, $nodegroup := .Values.scopedb.nodegroups }}
-              {{- if and $nodegroup.resources $nodegroup.resources.limits $nodegroup.resources.limits.cpu }}
+              {{- $autoscaling := $nodegroup.autoscaling | default dict }}
+              {{- $limits := ($nodegroup.resources | default dict).limits | default dict }}
+              {{- if $limits.cpu }}
                 {{- $nodegroupReplicas := $nodegroup.replicaCount | default 1 }}
-                {{- if and $nodegroup.autoscaling $nodegroup.autoscaling.enabled }}
-                  {{- $nodegroupReplicas = $nodegroup.autoscaling.maxReplicas }}
+                {{- if $autoscaling.enabled }}
+                  {{- $nodegroupReplicas = $autoscaling.maxReplicas }}
                 {{- end }}
                 {{- if eq $nodegroup.name "query-meta" }}
                   {{- $setConcurrentGetIndexRequests = true }}
-            - --maxConcurrentGetIndexRequests={{ ceil (divf (mul 10 $nodegroupReplicas (atoi (toString $nodegroup.resources.limits.cpu)))
+            - --maxConcurrentGetIndexRequests={{ ceil (divf (mul 10 $nodegroupReplicas (atoi (toString $limits.cpu)))
                                                                   $.Values.guance_select.replicaCount) }}
                 {{- end }}
               {{- end }}
             {{- end }}
             {{- if not $setConcurrentGetIndexRequests }}
-              {{ fail "nodegroup ingest-meta missing or invalid" }}
+              {{ fail "nodegroup query-meta missing or invalid" }}
             {{- end }}
           {{- end }}
           env:
@@ -172,16 +216,44 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.hostIP
+          {{- if and .Values.scopedb.enabled $resultCache.enabled }}
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          {{- end }}
             - name: TZ
               value: {{ .Values.guance_select.timezone | quote }}
           {{- with .Values.guance_select.env }}
           {{- toYaml . | nindent 12 }}
           {{- end }}
+          {{- if and .Values.scopedb.enabled $perTenantBucket }}
+          {{- if not $vaultAccessKey }}
+            - name: scopeDB_storage_accessKeyID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.scopedb.fullnameOverride }}
+                  key: STORAGE_ACCESS_KEY_ID
+                  optional: true
+            - name: scopeDB_storage_secretAccessKey
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.scopedb.fullnameOverride }}
+                  key: STORAGE_SECRET_ACCESS_KEY
+                  optional: true
+          {{- end }}
+            - name: scopeDB_storage_bucketNameSalt
+              valueFrom:
+                secretKeyRef:
+                  name: guancedb
+                  key: BUCKET_NAME_SALT
+                  optional: true
+          {{- end }}
           {{- if .Values.doris.enabled }}
             - name: dorisPassword
               valueFrom:
                 secretKeyRef:
-                  name: {{ template "guancedb.fullname" . }}
+                  name: {{ .Values.doris.existingSecret | default (include "guancedb.fullname" .) | quote }}
                   key: dorisUserReadPassword
           {{- end }}
           {{- if .Values.guance_select.queryQueue.enabled }}
@@ -240,7 +312,7 @@ spec:
       securityContext:
 {{ toYaml .Values.guance_select.securityContext | indent 8 }}
     {{- end }}
-      serviceAccountName: {{ template "guancedb.serviceAccountName" . }}
+      serviceAccountName: {{ .Values.guance_select.serviceAccountName | default (include "guancedb.serviceAccountName" .) }}
     {{- with .Values.guance_select.tolerations | default .Values.tolerations }}
       tolerations:
 {{ toYaml . | indent 8 }}

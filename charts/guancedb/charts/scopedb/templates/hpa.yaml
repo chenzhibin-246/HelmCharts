@@ -1,6 +1,8 @@
 {{/* 为启用 autoscaling 的 ScopeDB 节点组创建独立 HPA。 */}}
 {{ range .Values.nodegroups }}
-{{- if and .autoscaling .autoscaling.enabled }}
+{{- $autoscaling := .autoscaling | default dict }}
+{{- $cache := .diskCache | default dict }}
+{{- if $autoscaling.enabled }}
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
@@ -11,14 +13,14 @@ metadata:
 spec:
   scaleTargetRef:
     apiVersion: apps/v1
-    kind: Deployment
+    kind: {{ if and $cache.enabled $cache.enableRecovery }}StatefulSet{{ else }}Deployment{{ end }}
     name: {{ include "scopedb.fullname" $ }}-{{ .name }}
   minReplicas: {{ .autoscaling.minReplicas }}
   maxReplicas: {{ .autoscaling.maxReplicas }}
+  {{- with $autoscaling.behavior }}
   behavior:
-    {{- with .autoscaling.behavior -}}
-      {{ toYaml . | nindent 4 }}
-    {{- end }}
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   metrics:
     {{- if or .autoscaling.targetCpuUtilizationPercentage .autoscaling.targetCPUUtilizationPercentage }}
     - type: Resource

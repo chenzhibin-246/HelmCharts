@@ -45,7 +45,7 @@ spec:
   template:
     metadata:
       annotations:
-        {{ if .Values.alwaysRoll }}always-roll: {{ randAlpha 4 | quote }}{{ end }}
+        {{- include "guancedb.alwaysRollAnnotation" . | nindent 8 }}
         {{- if .Values.useDeprecatedDatakitAnnotation }}
         {{- include "guancedb.datakitAnnotationDeprecated" "8480" | nindent 8 }}
         {{- end }}
@@ -143,24 +143,26 @@ spec:
           {{- end }}
           {{- if and .Values.scopedb.enabled }}
             {{- range $i, $nodegroup := .Values.scopedb.nodegroups }}
+              {{- $autoscaling := $nodegroup.autoscaling | default dict }}
+              {{- $limits := ($nodegroup.resources | default dict).limits | default dict }}
               {{- if eq $nodegroup.name "ingest" }}
                 {{- $nodegroupReplicas := $nodegroup.replicaCount | default 1 }}
-                {{- if and $nodegroup.autoscaling $nodegroup.autoscaling.enabled }}
-                  {{- $nodegroupReplicas = $nodegroup.autoscaling.maxReplicas }}
+                {{- if $autoscaling.enabled }}
+                  {{- $nodegroupReplicas = $autoscaling.maxReplicas }}
                 {{- end }}
-                {{- if and $nodegroup.resources $nodegroup.resources.limits $nodegroup.resources.limits.cpu }}
+                {{- if $limits.cpu }}
                   {{- $setFileQueueWorkers = true }}
                   {{- $insertCPUCores := include "guancedb.cpuCores" (dict "value" $.Values.guance_insert.resources.limits.cpu "path" "guance_insert.resources.limits.cpu") | float64 }}
             - --fileQueue.workers={{ ceil (mulf 16 $insertCPUCores) }}
                 {{- end }}
               {{- else if eq $nodegroup.name "ingest-meta" }}
                 {{- $nodegroupReplicas := $nodegroup.replicaCount | default 1 }}
-                {{- if and $nodegroup.autoscaling $nodegroup.autoscaling.enabled }}
-                  {{- $nodegroupReplicas = $nodegroup.autoscaling.maxReplicas }}
+                {{- if $autoscaling.enabled }}
+                  {{- $nodegroupReplicas = $autoscaling.maxReplicas }}
                 {{- end }}
-                {{- if and $nodegroup.resources $nodegroup.resources.limits $nodegroup.resources.limits.cpu }}
+                {{- if $limits.cpu }}
                   {{- $setConcurrentGetIndexRequests = true }}
-            - --maxConcurrentGetIndexRequests={{ ceil (divf (mul 10 $nodegroupReplicas (atoi (toString $nodegroup.resources.limits.cpu)))
+            - --maxConcurrentGetIndexRequests={{ ceil (divf (mul 10 $nodegroupReplicas (atoi (toString $limits.cpu)))
                                                                  $.Values.guance_insert.replicaCount) }}
                 {{- end }}
               {{- end }}
@@ -181,7 +183,7 @@ spec:
             - name: dorisPassword
               valueFrom:
                 secretKeyRef:
-                  name: {{ template "guancedb.fullname" . }}
+                  name: {{ .Values.doris.existingSecret | default (include "guancedb.fullname" .) | quote }}
                   key: dorisRootPassword
           {{- end }}
           ports:

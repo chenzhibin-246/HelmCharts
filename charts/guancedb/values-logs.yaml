@@ -106,18 +106,20 @@ guance_select:
     loggerTimezone: Asia/Shanghai
     search.denyPartialResponse: true
     search.maxQueryDuration: 110s
-    # 现有指标 Storage 节点的 select 端口列表。
+    # 替换为实际指标 Storage 节点的 select 端口列表。
     storageNode: 172.31.59.19:8401,172.31.51.113:8401
     # ScopeDB 查询任务使用的节点组。
     scopeDB.nodegroup.archiveQuery: large-query
     scopeDB.nodegroup.query: large-query
     scopeDB.nodegroup.largeQuery: ""
 
-# ScopeDB 子 Chart 配置。日志业务使用 dedicated tenancy。
+# ScopeDB 0.8 使用与 fullnameOverride 同名的 Secret，默认名为 scopedb。
+# 必须提供 META_SERVICE_URL、STORAGE_ACCESS_KEY_ID 和 STORAGE_SECRET_ACCESS_KEY。
+# 旧 0.5 实例需要先按 README 进行停机迁移，不能直接套用新安装参数。
 scopedb:
   enabled: true
   metaUpgrade:
-    # 关闭自动元数据升级，由发布流程显式控制升级顺序。
+    # 正常安装不执行升级 Job。跨版本停机升级时显式设置 disable=false 和 offline=true。
     disable: true
   # ScopeDB 镜像仓库认证 Secret 列表。
   imagePullSecrets: []

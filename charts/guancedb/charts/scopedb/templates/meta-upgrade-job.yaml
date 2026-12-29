@@ -1,20 +1,22 @@
 {{/* 在 ScopeDB workload 启动前执行元数据版本升级。 */}}
-{{- $versionRequireOfflineMetaUpgrade := "^0.5.34" }}
-{{- $tag := (and .Values.image .Values.image.tag) | default $.Chart.AppVersion }}
-{{- $enableUpgrade := not (and .Values.metaUpgrade .Values.metaUpgrade.disable) }}
-{{- $enableOfflineUpgrade := and $enableUpgrade .Values.metaUpgrade .Values.metaUpgrade.offline }}
-{{- if and .Release.IsUpgrade
-           (not $enableOfflineUpgrade)
-           (semverCompare $versionRequireOfflineMetaUpgrade $tag)
-           (not (semverCompare $versionRequireOfflineMetaUpgrade
-                               (required `
-please either
-- enable offline meta upgrade by setting scopedb.metaUpgrade.disable to false and scopedb.metaUpgrade.offline to true
-- or enable meta version check via: helm upgrade --set scopedb.deployedVersion=$(kubectl -n guancedb get svc/scopedb -o jsonpath="{.metadata.labels.app\.kubernetes\.io/version}")`
-                                         .Values.deployedVersion))) }}
-  {{ fail (printf "ScopeDB %s requires offline meta upgrade" $versionRequireOfflineMetaUpgrade) }}
-{{- end }}
+{{- $tag := include "scopedb.imageTag" . }}
+{{- $metaUpgrade := .Values.metaUpgrade | default dict }}
+{{- $enableUpgrade := not $metaUpgrade.disable }}
+{{- $enableOfflineUpgrade := and $enableUpgrade $metaUpgrade.offline }}
 {{- if $enableUpgrade }}
+{{- $name := include "scopedb.fullname" . }}
+{{- $endpoints := list (printf "%s/%v" $name .Values.service.port) }}
+{{- if $enableOfflineUpgrade }}
+  {{- range .Values.nodegroups }}
+    {{- if .dedicatedService }}
+      {{- $port := $.Values.service.port }}
+      {{- if kindIs "map" .dedicatedService }}
+        {{- $port = .dedicatedService.port | default $port }}
+      {{- end }}
+      {{- $endpoints = append $endpoints (printf "%s-%s/%v" $name .name $port) }}
+    {{- end }}
+  {{- end }}
+{{- end }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -37,16 +39,17 @@ spec:
             - bash
             - -c
           args:
-            {{- if not $enableOfflineUpgrade }}
-            - scopedb meta upgrade --to latest -y --service-url $SERVER_META_SERVICE_URL
-            {{- else }}
             - |
-              if echo > /dev/tcp/{{ include "scopedb.fullname" $ }}/6543; then
-                echo "meta upgrade requires all ScopeDB instances to be stopped"
-                exit 1
-              fi
-              scopedb meta upgrade --to latest -y --service-url $SERVER_META_SERVICE_URL
-            {{- end }}
+              {{- if $enableOfflineUpgrade }}
+              # Reachability is a last check. Wait for pod deletion and check PostgreSQL before starting Helm.
+              for endpoint in {{ join " " $endpoints }}; do
+                if echo > "/dev/tcp/$endpoint"; then
+                  echo "meta upgrade requires all ScopeDB instances to be stopped; $endpoint is still reachable" >&2
+                  exit 1
+                fi
+              done
+              {{- end }}
+              exec scopedb meta upgrade --to latest -y --service-url "${META_SERVICE_URL:?missing ScopeDB metadata service URL}"
           envFrom:
             - secretRef:
                 name: {{ include "scopedb.fullname" $ }}

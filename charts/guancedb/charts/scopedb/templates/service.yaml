@@ -13,14 +13,17 @@ spec:
       targetPort: http
       protocol: TCP
       name: http
-      nodePort: {{ $.Values.service.nodePort }}
+      {{- with $.Values.service.nodePort }}
+      nodePort: {{ . }}
+      {{- end }}
   selector:
     {{- include "scopedb.selectorLabels" $ | nindent 4 }}
     {{- if include "scopedb.hasServiceExclusion" $ }}
     scopedb.io/service-member: "true"
     {{- end }}
 {{ range .Values.nodegroups }}
-  {{- $enableDiskCacheRecovery := and .diskCache .diskCache.enabled .diskCache.enableRecovery }}
+  {{- $cache := .diskCache | default dict }}
+  {{- $enableDiskCacheRecovery := and $cache.enabled $cache.enableRecovery }}
   {{- /* dedicatedService is true or a map of type/port/nodePort/clusterIP/annotations */}}
   {{- $svc := ternary .dedicatedService dict (kindIs "map" .dedicatedService) }}
   {{ if or (eq .name "query") (eq .name "large-query") $enableDiskCacheRecovery .dedicatedService }}

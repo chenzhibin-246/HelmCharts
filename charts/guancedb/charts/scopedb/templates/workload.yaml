@@ -1,11 +1,35 @@
 {{/* 按 nodegroups 生成 ScopeDB 的 workload。 */}}
+{{- $tag := include "scopedb.imageTag" . }}
+{{- if .Values.scopeql.enabled }}
+  {{- fail (printf "The ScopeDB 0.8 chart does not support its bundled ScopeQL client. Set scopeql.enabled=false. %s" (include "scopedb.stayOn05" .)) }}
+{{- end }}
+{{- $metaUpgrade := .Values.metaUpgrade | default dict }}
+{{- if and .Release.IsUpgrade (not (and $metaUpgrade.offline (not $metaUpgrade.disable))) }}
+  {{- /* 0.6 and 0.7 change the metadata version. 0.8 changes the node protocol even though the metadata version stays 23. */}}
+  {{- range $boundary := list "^0.5.34" ">=0.6.0-0" ">=0.7.0-0" ">=0.8.0-0" }}
+    {{- if and (semverCompare $boundary $tag)
+               (not (semverCompare $boundary ($.Values.deployedVersion | default "0.0.0"))) }}
+      {{- fail (printf `ScopeDB upgrade to %s across %s requires offline meta upgrade.
+%s
+To upgrade to ScopeDB 0.8, either
+- enable offline meta upgrade by setting scopedb.metaUpgrade.disable to false and scopedb.metaUpgrade.offline to true
+- or, if already on ScopeDB 0.8, provide the deployed version via: helm upgrade --set scopedb.deployedVersion=$(kubectl -n guancedb get svc/scopedb -o jsonpath="{.metadata.labels.app\.kubernetes\.io/version}")` $tag $boundary (include "scopedb.stayOn05" $)) }}
+    {{- end }}
+  {{- end }}
+{{- end }}
 {{ range .Values.nodegroups }}
+{{- $cache := .diskCache | default dict }}
+{{- $spill := .diskSpill | default dict }}
+{{- $autoscaling := .autoscaling | default dict }}
+{{- if hasKey . "image" }}
+  {{- fail (printf "ScopeDB nodegroup %q uses the removed nodegroup image setting. Set the cluster image.tag and remove the nodegroup image entry." .name) }}
+{{- end }}
 {{- range $diskType, $disk := pick . "diskCache" "diskSpill" }}
 {{- if and $disk (hasKey $disk "sizeGi") }}
 {{- fail (printf "%s.sizeGi has been renamed to %s.diskBudgetGi; update your values file to specify the disk budget allocated to this feature in GiB" $diskType $diskType) }}
 {{- end }}
 {{- end }}
-{{- $enableDiskCacheRecovery := and .diskCache .diskCache.enabled .diskCache.enableRecovery }}
+{{- $enableDiskCacheRecovery := and $cache.enabled $cache.enableRecovery }}
 apiVersion: apps/v1
 {{- if $enableDiskCacheRecovery }}
 kind: StatefulSet
@@ -25,7 +49,7 @@ spec:
   serviceName: {{ include "scopedb.fullname" $ }}-{{ .name }}
   {{- else }}
   strategy:
-    {{- if and .diskCache .diskCache.enabled }}
+    {{- if $cache.enabled }}
     rollingUpdate:
       maxSurge: 0
     {{- else }}
@@ -40,13 +64,12 @@ spec:
   {{- if not (lookup "apps/v1" (ternary "StatefulSet" "Deployment" (not (not $enableDiskCacheRecovery))) $.Release.Namespace (printf "%s-%s" (include "scopedb.fullname" $) .name)) }}
   replicas: 0
   {{- end }}
-  {{- else if and .autoscaling .autoscaling.enabled }}
-  {{/*  HPA will not scale from 0 replicas*/}}
-  replicas: {{ .autoscaling.minReplicas }}
-  {{- else if and (or (eq .name "ingest-meta") (eq .name "query-meta")) (gt (.replicaCount | default 1.) 1.) }}
+  {{- else if $autoscaling.enabled }}
+  {{- /* Leave spec.replicas to the HPA. Kubernetes defaults new workloads to 1 replica. */}}
+  {{- else if and (or (eq .name "ingest-meta") (eq .name "query-meta")) (gt (int (.replicaCount | default 1)) 1) }}
     {{ fail "ingest-meta and query-meta must have only 1 replica" }}
   {{- else }}
-  replicas: {{ .replicaCount }}
+  replicas: {{ if hasKey . "replicaCount" }}{{ .replicaCount }}{{ else }}1{{ end }}
   {{- end }}
   selector:
     matchLabels:
@@ -56,6 +79,9 @@ spec:
     metadata:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") $ | sha256sum }}
+        {{- if $.Values.global.alwaysRoll }}
+        always-roll: {{ randAlpha 16 | quote }}
+        {{- end }}
         datakit/logs: '[{"disable":true}]'
       {{- with .podAnnotations }}
         {{- toYaml . | nindent 8 }}
@@ -99,11 +125,10 @@ spec:
             - name: OTLP_HOST
               value: {{ . }}
             {{ end }}
-          {{- range $i, $env :=  $.Values.env }}
-            - name: {{ $env.name }}
-              value: {{ $env.value | quote }}
+          {{- range $env := concat ($.Values.env | default list) (.env | default list) }}
+          {{- if hasPrefix "SCOPEDB_CONFIG_RESOURCE_" $env.name }}
+            {{- fail (printf "%s belongs to the removed ScopeDB [resource] configuration. Remove it before upgrading to 0.8." $env.name) }}
           {{- end }}
-          {{- range $i, $env := .env }}
             - name: {{ $env.name }}
               value: {{ $env.value | quote }}
           {{- end }}
@@ -123,10 +148,10 @@ spec:
               {{- if .ioDepthFactor }}
               SCOPEDB_CONFIG_RUNTIME_STORAGE_IO_QUEUE_DEPTH={{ mul (.resources.limits.cpu | int) .ioDepthFactor }}
               {{- end }}
-              {{- if and .diskCache .diskCache.enabled }}
-              SCOPEDB_CONFIG_EXPERIMENTAL_PREFETCH_CACHE=true
+              {{- if $cache.enabled }}
+              SCOPEDB_CONFIG_FEATURES_PREFETCH_CACHE=true
               SCOPEDB_CONFIG_DISK_CACHE_DIR=/cache
-              SCOPEDB_CONFIG_DISK_CACHE_SIZE_LIMIT={{ printf "%.0f" (mulf 0.8 1024 1024 1024 (required ".diskCache.diskBudgetGi is required" .diskCache.diskBudgetGi)) }}
+              SCOPEDB_CONFIG_DISK_CACHE_SIZE_LIMIT_BYTES={{ printf "%.0f" (mulf 0.8 1024 1024 1024 (required ".diskCache.diskBudgetGi is required" .diskCache.diskBudgetGi)) }}
               {{- if $enableDiskCacheRecovery }}
               SCOPEDB_CONFIG_DISK_CACHE_RECOVERY=true
               {{- end }}
@@ -137,12 +162,12 @@ spec:
               SCOPEDB_CONFIG_DISK_CACHE_ENABLE_DIRECT_IO={{ .diskCache.enableDirectIO }}
               {{- end }}
               {{- end }}
-              {{- if and .diskSpill .diskSpill.enabled }}
+              {{- if $spill.enabled }}
               SCOPEDB_CONFIG_DISK_SPILL_DIR=/spill
-              SCOPEDB_CONFIG_DISK_SPILL_SIZE_LIMIT={{ printf "%.0f" (mulf 0.8 1024 1024 1024 (required ".diskSpill.diskBudgetGi is required" .diskSpill.diskBudgetGi)) }}
+              SCOPEDB_CONFIG_DISK_SPILL_SIZE_LIMIT_BYTES={{ printf "%.0f" (mulf 0.8 1024 1024 1024 (required ".diskSpill.diskBudgetGi is required" .diskSpill.diskBudgetGi)) }}
               {{- end }}
               {{- if eq .name "job" }}
-              SCOPEDB_CONFIG_EXPERIMENTAL_AUTO_OPTIMIZE=true
+              SCOPEDB_CONFIG_FEATURES_AUTO_OPTIMIZE=true
               {{- end }}
               {{- if $.Values.enableCoreDump }}
               sudo echo "/tmp/core.%e.%p" > /proc/sys/kernel/core_pattern &&
@@ -153,7 +178,7 @@ spec:
               {{- end }}
           securityContext:
             {{- toYaml $.Values.securityContext | nindent 12 }}
-          image: "{{ $.Values.image.repository }}:{{ (and .image .image.tag) | default $.Values.image.tag | default $.Chart.AppVersion }}"
+          image: "{{ $.Values.image.repository }}:{{ $tag }}"
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           ports:
             - name: http
@@ -164,13 +189,15 @@ spec:
             {{- with .probeInitialDelaySeconds }}
             initialDelaySeconds: {{ . }}
             {{- end }}
-            tcpSocket:
+            httpGet:
+              path: /v1/health
               port: http
           readinessProbe:
             {{- with .probeInitialDelaySeconds }}
             initialDelaySeconds: {{ . }}
             {{- end }}
-            tcpSocket:
+            httpGet:
+              path: /v1/ready
               port: http
           {{- end }}
           {{- include "scopedb.validateCpuMemoryRatio" . }}
@@ -179,11 +206,11 @@ spec:
           volumeMounts:
             - name: config
               mountPath: /config
-            {{ if and .diskCache .diskCache.enabled -}}
+            {{ if $cache.enabled -}}
             - name: cache
               mountPath: /cache
             {{ end -}}
-            {{ if and .diskSpill .diskSpill.enabled -}}
+            {{ if $spill.enabled -}}
             - name: spill
               mountPath: /spill
             {{ end -}}
@@ -194,19 +221,19 @@ spec:
         - name: config
           configMap:
             name: {{ include "scopedb.fullname" $ }}-config
-        {{ if and .diskCache .diskCache.enabled -}}
+        {{ if $cache.enabled -}}
         {{- /* Local volumes can only be used as a statically created PersistentVolume. Dynamic provisioning is not supported. */}}
         - name: cache
           hostPath:
             path: {{ required ".diskCache.hostPath is required" .diskCache.hostPath }}
             type: DirectoryOrCreate
-        {{ if and .diskSpill .diskSpill.enabled -}}
+        {{ if $spill.enabled -}}
         - name: spill
           hostPath:
             path: {{ required ".diskSpill.hostPath is required" .diskSpill.hostPath }}
             type: DirectoryOrCreate
         {{ end -}}
-        {{ else if and .diskSpill .diskSpill.enabled -}}
+        {{ else if $spill.enabled -}}
         {{- if .diskSpill.hostPath -}}
           {{ fail "disk spill should use volume claim when disk cache is not enabled" }}
         {{- end -}}
@@ -231,7 +258,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       affinity:
-        {{- if and .diskCache .diskCache.enabled }}
+        {{- if $cache.enabled }}
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
             - topologyKey: "kubernetes.io/hostname"

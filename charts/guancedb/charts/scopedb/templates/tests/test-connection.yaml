@@ -7,9 +7,10 @@ metadata:
   annotations:
     "helm.sh/hook": test
 spec:
+  automountServiceAccountToken: false
   containers:
     - name: wget
       image: busybox
       command: [ 'wget' ]
-      args: [ '{{ include "scopedb.fullname" . }}:{{ .Values.service.port }}' ]
+      args: [ '-q', '-O', '-', 'http://{{ include "scopedb.fullname" . }}:{{ .Values.service.port }}/v1/ready' ]
   restartPolicy: Never

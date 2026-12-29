@@ -1,4 +1,4 @@
-# Apply this overlay after values-logs.yaml on node .22.
+# node22 日志环境的差异配置，使用时先传入 values-logs.yaml，再传入本文件。
 global:
   storageClass: nfs-csi
 nodeSelector: null
@@ -33,7 +33,8 @@ guance_select:
 
 scopedb:
   fullnameOverride: scopedb-logs
-  deployedVersion: v0.5.34
+  # 首次安装无需设置 deployedVersion。升级时读取在用 Service 的版本，跨版本须停机迁移。
+  # 旧版 scopedb-logs.sops.yaml 不能直接用于 0.8，请另行迁移并重新加密。
   otlpHost: ""
   nodeSelector: null
   tolerations: []

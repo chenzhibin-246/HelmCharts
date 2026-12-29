@@ -15,7 +15,7 @@ spec:
   minReplicas: {{ .Values.guance_insert.horizontalPodAutoscaler.minReplicas }}
   scaleTargetRef:
     apiVersion: apps/v1
-    kind: Deployment
+    kind: StatefulSet
     name: {{ template "guancedb.guance_insert.fullname" . }}
   metrics:
 {{ toYaml .Values.guance_insert.horizontalPodAutoscaler.metrics | indent 4 }}

@@ -1,2 +1,5 @@
 values
 .DS_Store
+# Keep environment-bound encrypted Secrets out of redistributable packages.
+secrets/*.sops.yaml
+charts/*.tgz
