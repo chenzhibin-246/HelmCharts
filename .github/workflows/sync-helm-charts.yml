@@ -1,0 +1,81 @@
+name: Sync upstream Helm charts
+
+on:
+  schedule:
+    - cron: '17 19 * * *'  # 03:17 Asia/Shanghai (UTC+8)
+  workflow_dispatch:
+    inputs:
+      chart:
+        description: Chart
+        type: choice
+        default: all
+        options: [all, guancedb, datakit-operator, launcher, rustfs]
+      dry_run:
+        description: Report only (no branch or PR)
+        type: boolean
+        default: false
+
+concurrency:
+  group: helm-upstream-sync
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Helm 4.3.3 and PyYAML
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --proto '=https' -fsSL --retry 3 --max-time 100 \
+            https://get.helm.sh/helm-v4.3.3-linux-amd64.tar.gz -o helm.tar.gz
+          echo '6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656  helm.tar.gz' | sha256sum -c -
+          tar xzf helm.tar.gz linux-amd64/helm
+          echo "$PWD/linux-amd64" >> "$GITHUB_PATH"
+          python3 -m venv py
+          py/bin/python -m pip install --only-binary=:all: PyYAML==6.0.3
+          echo "$PWD/py/bin" >> "$GITHUB_PATH"
+
+      - name: Test selection, integrity and write boundaries
+        run: |
+          helm version --short
+          python -B -m unittest discover -s scripts/helm-sync -v
+          (cd scripts/helm-sync && bash test-publish.sh)
+
+      - name: Compare official packages and validate both variants
+        id: check
+        env:
+          CHART: ${{ inputs.chart || 'all' }}
+        run: |
+          python -B scripts/helm-sync/sync.py --chart "$CHART" --output "$RUNNER_TEMP/result"
+          git diff --exit-code -- charts/
+          test -z "$(git status --porcelain --untracked-files=all -- charts/)"
+
+      - name: Summarize results
+        if: always() && steps.check.outcome != 'skipped'
+        run: cat "$RUNNER_TEMP/result/report.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report and verified candidates
+        if: always() && steps.check.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: helm-upstream-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/result/
+          retention-days: 14
+
+      - name: Open or refresh review PR
+        if: success() && !inputs.dry_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/helm-sync/publish.sh "$RUNNER_TEMP/result"

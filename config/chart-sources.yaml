@@ -1,0 +1,19 @@
+# 每个 baseline 对应 charts/<name> 二次开发时使用的官方版本。
+guancedb:
+  type: oci
+  repository: oci://pubrepo.guance.com/guancedb
+  baseline: "1.3.0"
+datakit-operator:
+  type: helm
+  repository: https://pubrepo.guance.com/chartrepo/datakit-operator
+  baseline: "v1.10.4"
+  baseline_sha256: 0dcb1655334e48a7d4e0e1c117dc34bc5de4241b555e8523ac9d4b10a8325e23
+launcher:
+  type: helm
+  repository: https://pubrepo.guance.com/chartrepo/launcher
+  baseline: "1.145.243"
+  baseline_sha256: 56662541bc979ef050f817f68d11fdae0e29ad1559273a0ec4792bf3553704bd
+rustfs:
+  type: helm
+  repository: https://charts.rustfs.com
+  baseline: "1.0.6"
