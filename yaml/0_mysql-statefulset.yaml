@@ -8,7 +8,7 @@
 # 更新已有实例时用以下命令跳过 Secret。
 # kubectl apply -f yaml/0_mysql-statefulset.yaml -l 'app.kubernetes.io/component!=credentials'
 # kubectl -n middleware rollout status statefulset/mysql --timeout=12m
-# 业务入口 mysql.middleware:3306，客户端须启用 TLS。root 仅限本机，admin 仅管理 FT2.0。
+# 业务入口 mysql.middleware:3306，客户端可自行选择是否启用 TLS。root 仅限本机，admin 仅管理 FT2.0。
 # 观测云初始化其他库时需另行授权安装账号。旧 mysql-data 卷须先备份、停旧库并显式迁移。
 ---
 apiVersion: v1
@@ -41,7 +41,7 @@ data:
     collation-server = utf8mb4_0900_ai_ci
     skip-name-resolve
     mysqlx = 0
-    require_secure_transport = ON
+    require_secure_transport = OFF
     # 按 4Gi 内存上限设置的起点，交付前结合各服务的连接池和峰值压测调整。
     max_connections = 5000
     innodb_buffer_pool_size = 2G
