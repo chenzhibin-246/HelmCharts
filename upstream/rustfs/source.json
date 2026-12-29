@@ -1,0 +1,7 @@
+{
+  "chart": "rustfs",
+  "type": "helm",
+  "repository": "https://charts.rustfs.com",
+  "version": "1.1.0",
+  "sha256": "5d476dd8327d0a2d25d1c4483c512fd54f1aa766040f617a80933930146196db"
+}

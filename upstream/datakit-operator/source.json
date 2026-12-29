@@ -1,0 +1,7 @@
+{
+  "chart": "datakit-operator",
+  "type": "helm",
+  "repository": "https://pubrepo.guance.com/chartrepo/datakit-operator",
+  "version": "v1.10.5",
+  "sha256": "c8d607a732523e26e5bef5cfeef8917759fcc893ea7523d0670f809bb15bea61"
+}
