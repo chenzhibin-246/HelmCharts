@@ -1,0 +1,67 @@
+# Install a single release named launcher in namespace launcher.
+image:
+  repository: pubrepo.guance.com/dataflux/1.145.243
+  tag: ""                # Defaults to Chart.appVersion.
+  digest: ""             # Optional sha256 digest. Used in addition to the tag.
+  pullPolicy: IfNotPresent
+
+# Leave empty for the public image. Prefer a pre-created dockerconfigjson Secret.
+imageSecrets:
+  existingSecret: ""
+  url: pubrepo.guance.com
+  username: ""
+  password: ""
+
+# The official installer manages resources across namespaces. Review this before installation.
+rbac:
+  create: true
+  clusterRoleName: cluster-admin
+serviceAccount:
+  create: true
+  name: launcher
+
+# Existing Secret keys: LAUNCHER_AUTH_PASSWORD_HASH and LAUNCHER_SECRET_KEY.
+# Otherwise Helm generates a password and session key on first installation.
+# Avoid putting real credentials in values files or passing them with --set.
+auth:
+  existingSecret: ""
+  passwordHash: ""
+  password: ""
+  secretKey: ""
+
+service:
+  type: ClusterIP
+  port: 5000
+  nodePort: 30001
+
+ingress:
+  enabled: false
+  className: nginx
+  hostName: ""
+  annotations: {}
+  tls: ""                # Name of the existing TLS Secret in this namespace.
+  basicAuth:
+    enabled: false
+    secretName: ""
+    realm: "Launcher Authentication"
+
+# nfs-client matches the upstream chart. null selects the default StorageClass.
+# An empty string or "default" (upstream convention) selects a classless PV.
+storageClassName: nfs-client
+persistence:
+  existingClaim: ""
+  size: 5Gi
+  accessModes: [ReadWriteMany]
+  volumeName: ""         # Optional pre-created PV. See examples/ for single-node storage.
+  retain: true
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+tests:
+  enabled: true

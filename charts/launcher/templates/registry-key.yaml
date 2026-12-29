@@ -1,0 +1,15 @@
+{{- if and (not .Values.imageSecrets.existingSecret) .Values.imageSecrets.username }}
+{{- $r := .Values.imageSecrets }}
+{{- $auth := printf "%s:%s" $r.username $r.password | b64enc }}
+{{- $cred := dict "username" $r.username "password" $r.password "auth" $auth }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: registry-key
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "launcher.labels" . | nindent 4 }}
+type: kubernetes.io/dockerconfigjson
+data:
+  .dockerconfigjson: {{ dict "auths" (dict (required "imageSecrets.url is required" $r.url) $cred) | toJson | b64enc | quote }}
+{{- end }}

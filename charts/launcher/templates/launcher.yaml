@@ -1,0 +1,99 @@
+{{- include "launcher.validate" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "launcher.fullname" . }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "launcher.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: {{ include "launcher.fullname" . }}
+  template:
+    metadata:
+      labels:
+        app: {{ include "launcher.fullname" . }}
+        {{- include "launcher.labels" . | nindent 8 }}
+      {{- if not .Values.auth.existingSecret }}
+      annotations:
+        checksum/auth-values: {{ .Values.auth | toJson | sha256sum }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ .Values.serviceAccount.name | quote }}
+      {{- include "launcher.pullSecrets" . | nindent 6 }}
+      containers:
+        - name: launcher
+          image: {{ include "launcher.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          workingDir: /config/cloudcare-forethought-setup
+          args: ["python", "web.py"]
+          ports:
+            - name: http
+              containerPort: 5000
+              protocol: TCP
+          env:
+            {{- $authKey := ternary "LAUNCHER_AUTH_PASSWORD_HASH" "LAUNCHER_AUTH_PASSWORD" (or (not (empty .Values.auth.existingSecret)) (not (empty .Values.auth.passwordHash))) }}
+            - name: {{ $authKey }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "launcher.authName" . | quote }}
+                  key: {{ $authKey }}
+            - name: LAUNCHER_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "launcher.authName" . | quote }}
+                  key: LAUNCHER_SECRET_KEY
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: persistent-data
+              mountPath: /config/cloudcare-forethought-setup/persistent-data
+            - name: settings
+              mountPath: /config/cloudcare-forethought-setup/config/settings.yaml
+              subPath: settings.yaml
+              readOnly: true
+      volumes:
+        - name: persistent-data
+          persistentVolumeClaim:
+            claimName: {{ include "launcher.claimName" . | quote }}
+        - name: settings
+          configMap:
+            name: launcher-settings
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

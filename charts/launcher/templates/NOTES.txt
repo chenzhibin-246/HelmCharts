@@ -1,0 +1,16 @@
+Launcher is available inside the cluster at http://{{ include "launcher.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}/
+For a local session:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "launcher.fullname" . }} 15000:{{ .Values.service.port }}
+  http://127.0.0.1:15000/
+{{- if .Values.ingress.enabled }}
+Internal ingress: http{{ if .Values.ingress.tls }}s{{ end }}://{{ .Values.ingress.hostName }}/
+{{- end }}
+{{- if and (not .Values.auth.existingSecret) (not .Values.auth.password) (not .Values.auth.passwordHash) }}
+Retrieve the generated login password on a trusted terminal:
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "launcher.authName" . }} -o jsonpath='{.data.LAUNCHER_AUTH_PASSWORD}' | base64 -d; echo
+{{- else }}
+Use the password associated with the configured Launcher credentials.
+{{- end }}
+{{- if .Values.rbac.create }}
+This installer runs with ClusterRole {{ .Values.rbac.clusterRoleName }}. Restrict access to trusted administrators.
+{{- end }}

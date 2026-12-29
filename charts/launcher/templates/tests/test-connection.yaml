@@ -1,0 +1,60 @@
+{{- if .Values.tests.enabled }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "launcher.fullname" . }}-test-connection
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    app.kubernetes.io/name: launcher-test
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  annotations:
+    helm.sh/hook: test
+    # Keep logs available for 'helm test --logs' until the operator or next test removes the Pod.
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  activeDeadlineSeconds: 90
+  {{- include "launcher.pullSecrets" . | nindent 2 }}
+  {{- with .Values.nodeSelector }}
+  nodeSelector:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.tolerations }}
+  tolerations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.affinity }}
+  affinity:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  containers:
+    - name: check-http
+      image: {{ include "launcher.image" . | quote }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      command: ["python", "-c"]
+      args:
+        - |
+          from html.parser import HTMLParser
+          from urllib.parse import urlsplit
+          import urllib.request
+          class Login(HTMLParser):
+              password = False
+              def handle_starttag(self, tag, attrs):
+                  if tag == "input" and dict(attrs).get("type") == "password":
+                      self.password = True
+          url = "http://{{ include "launcher.fullname" . }}:{{ .Values.service.port }}/"
+          client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+          with client.open(url, timeout=15) as response:
+              page = Login()
+              page.feed(response.read(131072).decode("utf-8", "replace"))
+              if response.status != 200 or not page.password or urlsplit(response.url).netloc != urlsplit(url).netloc:
+                  raise SystemExit("Expected the Launcher password form on this Service")
+              print("GET", url, "->", urlsplit(response.url).path, "HTTP", response.status, "password form OK")
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+        seccompProfile:
+          type: RuntimeDefault
+{{- end }}

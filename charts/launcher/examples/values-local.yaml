@@ -1,0 +1,7 @@
+# Create the directory and the pre-bound PV in local-pv.yaml before installing.
+storageClassName: ""
+persistence:
+  volumeName: launcher-persistent-data-local
+  size: 5Gi
+  accessModes: [ReadWriteOnce]
+  retain: true

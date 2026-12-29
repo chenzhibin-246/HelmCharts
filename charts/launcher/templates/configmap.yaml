@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: launcher-settings
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "launcher.labels" . | nindent 4 }}
+data:
+  settings.yaml: ""

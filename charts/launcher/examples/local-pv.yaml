@@ -1,0 +1,24 @@
+# Replace worker-01 with the target node's kubernetes.io/hostname label.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: launcher-persistent-data-local
+spec:
+  capacity:
+    storage: 5Gi
+  volumeMode: Filesystem
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: launcher
+    name: persistent-data
+  local:
+    path: /var/lib/k8s-local-pv/launcher-persistent-data
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: ["worker-01"]

@@ -1,0 +1,42 @@
+{{- if .Values.ingress.enabled }}
+{{- $ing := .Values.ingress }}
+{{- $host := required "ingress.hostName is required when ingress is enabled" $ing.hostName }}
+{{- $annotations := deepCopy $ing.annotations }}
+{{- if $ing.basicAuth.enabled }}
+{{- $_ := set $annotations "nginx.ingress.kubernetes.io/auth-type" "basic" }}
+{{- $_ := set $annotations "nginx.ingress.kubernetes.io/auth-secret" (required "ingress.basicAuth.secretName is required" $ing.basicAuth.secretName) }}
+{{- $_ := set $annotations "nginx.ingress.kubernetes.io/auth-realm" $ing.basicAuth.realm }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "launcher.fullname" . }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "launcher.labels" . | nindent 4 }}
+  {{- with $annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $ing.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  {{- with $ing.tls }}
+  tls:
+    - hosts:
+        - {{ $host | quote }}
+      secretName: {{ . | quote }}
+  {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "launcher.fullname" . }}
+                port:
+                  number: {{ .Values.service.port }}
+{{- end }}

@@ -1,0 +1,21 @@
+{{- if not .Values.auth.existingSecret }}
+{{- $name := include "launcher.authName" . }}
+{{- $old := lookup "v1" "Secret" .Release.Namespace $name | default dict }}
+{{- $data := $old.data | default dict }}
+{{- $session := .Values.auth.secretKey | b64enc | default (get $data "LAUNCHER_SECRET_KEY") | default (randAlphaNum 64 | b64enc) }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "launcher.labels" . | nindent 4 }}
+type: Opaque
+data:
+  LAUNCHER_SECRET_KEY: {{ $session | quote }}
+  {{- if .Values.auth.passwordHash }}
+  LAUNCHER_AUTH_PASSWORD_HASH: {{ .Values.auth.passwordHash | b64enc | quote }}
+  {{- else }}
+  LAUNCHER_AUTH_PASSWORD: {{ .Values.auth.password | b64enc | default (get $data "LAUNCHER_AUTH_PASSWORD") | default (randAlphaNum 32 | b64enc) | quote }}
+  {{- end }}
+{{- end }}
