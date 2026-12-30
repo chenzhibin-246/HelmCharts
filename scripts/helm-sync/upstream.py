@@ -88,6 +88,44 @@ def _helm_latest(repo, name):
     raise RuntimeError("Public OCI discovery failed on both official endpoints")
 
 
+def _oci_tags(repo, name):
+    """Discover OCI tags and manifests directly from the registry fallback API."""
+    result = {}
+    last_error = None
+    for registry in _registries(repo):
+        try:
+            root, token = _harbor(registry, name)
+            listing = json.loads(_read(root + "tags/list?n=1000", token, "application/json"))
+            for version in listing.get("tags") or []:
+                if not re.fullmatch(r"v?[0-9]+[.][0-9]+[.][0-9]+", str(version)):
+                    continue
+                url = root + "manifests/" + quote(str(version), safe="")
+                raw = _read(
+                    url,
+                    token,
+                    "application/vnd.oci.image.manifest.v1+json, "
+                    "application/vnd.docker.distribution.manifest.v2+json",
+                )
+                manifest = json.loads(raw)
+                if manifest.get("config", {}).get("mediaType") not in (
+                    "application/vnd.cncf.helm.config.v1+json",
+                    "application/vnd.cncf.helm.config.v1+json;charset=utf-8",
+                ):
+                    continue
+                result[str(version)] = {
+                    "version": str(version),
+                    "manifest": "sha256:" + hashlib.sha256(raw).hexdigest(),
+                }
+            if result:
+                return result
+        except (RuntimeError, json.JSONDecodeError, KeyError, TypeError) as error:
+            last_error = error
+            continue
+    if last_error:
+        raise RuntimeError(str(last_error))
+    raise RuntimeError("OCI tag discovery failed")
+
+
 def versions(source: dict) -> dict:
     """Return the published chart versions, preserving any leading v."""
     repo, name = source["repository"].rstrip("/"), source["chart"]
@@ -116,6 +154,10 @@ def versions(source: dict) -> dict:
                 continue
             if result:
                 return result
+        try:
+            return _oci_tags(repo, name)
+        except RuntimeError as error:
+            print(f"OCI tag discovery unavailable: {error}")
         return _helm_latest(repo, name)
     if source["type"] != "helm":
         raise ValueError("Unknown upstream type")
