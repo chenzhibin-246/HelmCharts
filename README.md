@@ -5,7 +5,7 @@
 
 [手动运行和检查报告](https://github.com/chenzhibin-246/HelmCharts/actions/workflows/sync-helm-charts.yml) · [上游与初始基准](config/chart-sources.yaml) · [查看待审核的 PR](https://github.com/chenzhibin-246/HelmCharts/pulls)
 
-每天北京时间 03:17 检查四个组件。手动运行选择 `main`，选择 `all` 或一个组件。默认尝试创建或更新两类独立 PR，勾选 `Report only` 仅作检查。工作流不会批准、合并 PR 或部署到集群。
+每周五北京时间 09:00 检查四个组件。手动运行选择 `main`，选择 `all` 或一个组件。默认尝试创建或更新两类独立 PR，勾选 `Report only` 仅作检查。工作流不会批准、合并 PR 或部署到集群。
 
 | 组件 | 官方来源 | 除默认参数外的渲染测试 |
 | --- | --- | --- |
