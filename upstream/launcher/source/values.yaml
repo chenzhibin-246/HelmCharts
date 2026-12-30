@@ -10,7 +10,7 @@ storageClassName: nfs-client
 
 
 image:
-  repository: "pubrepo.guance.com/dataflux/1.147.245"
+  repository: "pubrepo.guance.com/dataflux/1.148.246"
   pullPolicy: IfNotPresent
   # Overrides the image tag whose default is the chart appVersion.
   tag: ""
