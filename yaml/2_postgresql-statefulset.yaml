@@ -2,15 +2,15 @@
 # 新装前确认有默认 StorageClass，或在卷模板中指定存储类，或预留无类 PV 给 middleware/data-postgresql-0。
 # 新装前请在本地副本的 stringData 中替换全部 CHANGE_ME 占位符。各键使用独立随机值，勿提交真实凭据。
 # 命名空间不存在时先执行 kubectl create namespace middleware
-# 首次安装（同时创建 Secret）
+# 空卷首次安装同时创建 app/app 和 scopedb_meta/scopedb。
 # kubectl create -f yaml/2_postgresql-statefulset.yaml
-# 已有实例请保留原 Secret 和 PVC。直接 apply 整份模板会覆盖凭据，整份 delete 会删除 Secret。
-# 更新已有实例时用以下命令跳过 Secret。
+# 已有数据目录不会执行初始化脚本。先按 scripts/guancedb/README.md 补齐并验证，再更新。
+# 保留两个 Secret 和 PVC。整份 apply 会覆盖凭据，整份 delete 会删除 Secret。
 # kubectl apply -f yaml/2_postgresql-statefulset.yaml -l 'app.kubernetes.io/component!=credentials'
 # kubectl -n middleware rollout status statefulset/postgresql --timeout=12m
 # 业务连接 postgresql.middleware:5432，用户及库均为 app，密码键 password。
 # 管理员 postgres 使用 postgres-password。仅启用 SCRAM 认证，不包含 TLS 证书。
-# 初始化脚本只在空数据目录执行。已有库须先迁移应用角色，修改 Secret 不会自动修改库内密码。
+# 修改 Secret 不会自动修改库内密码。协调轮换后须重建 Pod 以刷新凭据文件。
 ---
 apiVersion: v1
 kind: Secret
@@ -24,6 +24,18 @@ type: Opaque
 stringData:
   postgres-password: "CHANGE_ME_POSTGRES_ADMIN"  # postgres 管理员
   password: "CHANGE_ME_POSTGRES_APP"  # app 业务账号
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: scopedb-postgresql-auth
+  namespace: middleware
+  labels:
+    app: postgresql
+    app.kubernetes.io/component: credentials
+type: Opaque
+stringData:
+  SCOPEDB_DB_PASSWORD: "CHANGE_ME_SCOPEDB"
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -45,6 +57,39 @@ data:
     CREATE ROLE app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD :'app_password';
     \unset app_password
     CREATE DATABASE app OWNER app;
+  20-guancedb.sh: |
+    #!/usr/bin/env bash
+    set -euo pipefail
+    PGPASSWORD="$(cat /run/secrets/postgresql/postgres-password)"
+    SCOPEDB_DB_PASSWORD="$(cat /run/secrets/postgresql/SCOPEDB_DB_PASSWORD)"
+    export PGPASSWORD SCOPEDB_DB_PASSWORD
+    exec bash /opt/guancedb/init-postgresql.sh --no-password --username=postgres --host=/var/run/postgresql
+  # BEGIN scripts/guancedb/init-postgresql.sh
+  init-postgresql.sh: |
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    # Set SCOPEDB_DB_PASSWORD to the new role's password. Pass administrator
+    # connection options to psql, for example --host=db.example --username=postgres --password.
+    : "${SCOPEDB_DB_PASSWORD:?Set SCOPEDB_DB_PASSWORD for the scopedb role}"
+
+    exec psql -X --set=ON_ERROR_STOP=1 "$@" --dbname=postgres <<'SQL'
+    \getenv app_password SCOPEDB_DB_PASSWORD
+
+    SELECT format('CREATE USER scopedb WITH PASSWORD %L', :'app_password')
+    WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'scopedb') \gexec
+
+    SELECT 'CREATE DATABASE scopedb_meta'
+    WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'scopedb_meta') \gexec
+
+    GRANT ALL PRIVILEGES ON DATABASE scopedb_meta TO scopedb;
+    ALTER DATABASE scopedb_meta OWNER TO scopedb;
+
+    SELECT datname, pg_get_userbyid(datdba) AS owner
+    FROM pg_database
+    WHERE datname = 'scopedb_meta';
+    SQL
+  # END scripts/guancedb/init-postgresql.sh
 ---
 apiVersion: v1
 kind: Service
@@ -110,13 +155,57 @@ spec:
         runAsNonRoot: true
         runAsUser: 999
         runAsGroup: 999
+        # 对已允许 UID 999 写入的 root_squash NFS 卷，去掉下面两行，避免重挂时递归修改 PGDATA。
         fsGroup: 999
         fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
+      # 不挂载数据卷。由 UID 999 在内存中准备凭据文件，主容器无需依赖 fsGroup 读取 Secret。
+      initContainers:
+        - name: prepare-credential-files
+          image: &postgresImage docker.io/library/postgres:16.16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              umask 077
+              write_password() {
+                case "$2" in
+                  ""|CHANGE_ME*) echo "请先设置 $1" >&2; exit 1 ;;
+                esac
+                printf %s "$2" > "/out/$1"
+                chmod 0400 "/out/$1"
+              }
+              write_password postgres-password "$ADMIN_PASSWORD"
+              write_password password "$APP_PASSWORD"
+              write_password SCOPEDB_DB_PASSWORD "$SCOPEDB_DB_PASSWORD"
+          env:
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-auth
+                  key: postgres-password
+            - name: APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-auth
+                  key: password
+            - name: SCOPEDB_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: scopedb-postgresql-auth
+                  key: SCOPEDB_DB_PASSWORD
+          volumeMounts:
+            - name: credential-files
+              mountPath: /out
       containers:
         - name: postgresql
-          image: docker.io/library/postgres:16.16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+          image: *postgresImage
           imagePullPolicy: IfNotPresent
           securityContext:
             readOnlyRootFilesystem: true
@@ -161,6 +250,8 @@ spec:
                   PGPASSWORD="$(cat /run/secrets/postgresql/password)"
                   export PGPASSWORD PGCONNECT_TIMEOUT=3
                   test "$(psql -X -w -h 127.0.0.1 -p 5432 -U app -d app -Atqc 'SELECT 1')" = 1
+                  PGPASSWORD="$(cat /run/secrets/postgresql/SCOPEDB_DB_PASSWORD)"
+                  test "$(psql -X -w -h 127.0.0.1 -p 5432 -U scopedb -d scopedb_meta -Atqc 'SELECT 1')" = 1
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 3
@@ -187,7 +278,15 @@ spec:
               mountPath: /docker-entrypoint-initdb.d/10-app.sql
               subPath: 10-app.sql
               readOnly: true
-            - name: credentials
+            - name: config
+              mountPath: /docker-entrypoint-initdb.d/20-guancedb.sh
+              subPath: 20-guancedb.sh
+              readOnly: true
+            - name: config
+              mountPath: /opt/guancedb/init-postgresql.sh
+              subPath: init-postgresql.sh
+              readOnly: true
+            - name: credential-files
               mountPath: /run/secrets/postgresql
               readOnly: true
       volumes:
@@ -203,15 +302,20 @@ spec:
         - name: config
           configMap:
             name: postgresql-config
-        - name: credentials
-          secret:
-            secretName: postgresql-auth
-            defaultMode: 0440
             items:
-              - key: postgres-password
-                path: postgres-password
-              - key: password
-                path: password
+              - key: postgresql.conf
+                path: postgresql.conf
+              - key: 10-app.sql
+                path: 10-app.sql
+              - key: 20-guancedb.sh
+                path: 20-guancedb.sh
+                mode: 0555
+              - key: init-postgresql.sh
+                path: init-postgresql.sh
+        - name: credential-files
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
   # 默认保留 data-postgresql-0。请独立安排备份和恢复演练。
   volumeClaimTemplates:
     - metadata:
