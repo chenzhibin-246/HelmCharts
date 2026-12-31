@@ -2,6 +2,6 @@
   "chart": "launcher",
   "type": "helm",
   "repository": "https://pubrepo.guance.com/chartrepo/launcher",
-  "version": "1.147.245",
-  "sha256": "5d8ef6aad400a1c4a94579b1d96f6c0a6a74777b412e92f5341e69080d17873c"
+  "version": "1.148.246",
+  "sha256": "59296e66e79d14d6499b62b27ff1d5973a2c771f5f0a183a7957ba29c14259db"
 }

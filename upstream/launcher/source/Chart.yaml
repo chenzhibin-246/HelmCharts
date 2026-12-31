@@ -1,9 +1,9 @@
 annotations:
   catalog.cattle.io/release-name: launcher
 apiVersion: v2
-appVersion: launcher-580cfde-1797999595
+appVersion: launcher-39df8eb-1798552352
 description: A Helm chart for dataflux-launcher
 icon: https://static.guance.com/dataflux-icon/guance.ico
 name: launcher
 type: application
-version: 1.147.245
+version: 1.148.246
