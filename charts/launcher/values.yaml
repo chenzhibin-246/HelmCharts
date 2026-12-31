@@ -45,7 +45,7 @@ auth:
 
 # Launcher 镜像。tag 留空时使用 Chart 的 appVersion，digest 可选。
 image:
-  repository: pubrepo.guance.com/dataflux/1.147.245
+  repository: pubrepo.guance.com/dataflux/1.148.246
   tag: ""
   digest: ""
   pullPolicy: IfNotPresent
