@@ -2,14 +2,14 @@
 # 先确认集群有默认 StorageClass，或在下方指定存储类，或预留无类 PV 给 middleware/data-mysql-0。
 # 新装前请在本地副本的 stringData 中替换全部 CHANGE_ME 占位符。各键使用独立随机值，勿提交真实凭据。
 # 命名空间不存在时先执行 kubectl create namespace middleware
-# 首次安装（同时创建 Secret）
+# 空卷首次安装同时创建 FT2.0/admin 和 guance_meta/guance_meta。
 # kubectl create -f yaml/0_mysql-statefulset.yaml
-# 已有实例请保留原 Secret 和 PVC。直接 apply 整份模板会覆盖凭据，整份 delete 会删除 Secret。
-# 更新已有实例时用以下命令跳过 Secret。
+# 已有数据目录不会执行初始化脚本。先按 scripts/guancedb/README.md 补齐并验证，再更新。
+# 保留两个 Secret 和 PVC。整份 apply 会覆盖凭据，整份 delete 会删除 Secret。
 # kubectl apply -f yaml/0_mysql-statefulset.yaml -l 'app.kubernetes.io/component!=credentials'
 # kubectl -n middleware rollout status statefulset/mysql --timeout=12m
 # 业务入口 mysql.middleware:3306，客户端可自行选择是否启用 TLS。root 仅限本机，admin 仅管理 FT2.0。
-# 观测云初始化其他库时需另行授权安装账号。旧 mysql-data 卷须先备份、停旧库并显式迁移。
+# guance_meta 仅管理自己的元数据库。旧 mysql-data 卷须先备份、停旧库并显式迁移。
 ---
 apiVersion: v1
 kind: Secret
@@ -23,6 +23,19 @@ type: Opaque
 stringData:
   MYSQL_ROOT_PASSWORD: "CHANGE_ME_MYSQL_ROOT"  # root 管理员
   MYSQL_PASSWORD: "CHANGE_ME_MYSQL_ADMIN"  # admin 业务账号
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: guancedb-mysql-auth
+  namespace: middleware
+  labels:
+    app: mysql
+    app.kubernetes.io/component: credentials
+type: Opaque
+stringData:
+  metadataMySQLUsername: guance_meta
+  metadataMySQLPassword: "CHANGE_ME_GUANCE_META"
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -48,6 +61,46 @@ data:
     max_allowed_packet = 64M
     # 保留 7 天 binlog，按磁盘增长和恢复要求调整。另行配置异机备份。
     binlog_expire_logs_seconds = 604800
+  20-guancedb.sh: |
+    #!/usr/bin/env bash
+    set -euo pipefail
+    MYSQL_PWD="$(cat /run/secrets/mysql/MYSQL_ROOT_PASSWORD)"
+    GUANCE_META_DB_PASSWORD="$(cat /run/secrets/guancedb/metadataMySQLPassword)"
+    export MYSQL_PWD GUANCE_META_DB_PASSWORD
+    exec bash /opt/guancedb/init-mysql.sh --user=root --protocol=socket --socket=/var/run/mysqld/mysqld.sock
+  # BEGIN scripts/guancedb/init-mysql.sh
+  init-mysql.sh: |
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    # Set GUANCE_META_DB_PASSWORD to the new account's password. Pass administrator
+    # connection options to mysql, for example --host=db.example --user=root --password.
+    : "${GUANCE_META_DB_PASSWORD:?Set GUANCE_META_DB_PASSWORD for the guance_meta account}"
+
+    # In NO_BACKSLASH_ESCAPES mode, double single quotes to quote the password as a SQL literal.
+    password=${GUANCE_META_DB_PASSWORD//\'/\'\'}
+
+    {
+      cat <<'SQL'
+    SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES';
+
+    CREATE DATABASE IF NOT EXISTS `guance_meta`
+      DEFAULT CHARACTER SET utf8mb4
+      DEFAULT COLLATE utf8mb4_unicode_ci;
+    SQL
+
+      printf "CREATE USER IF NOT EXISTS 'guance_meta'@'%%' IDENTIFIED BY '%s';\n" "$password"
+
+      # At database scope an unescaped underscore also matches other databases.
+      cat <<'SQL'
+    GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX
+    ON `guance\_meta`.* TO 'guance_meta'@'%';
+
+    FLUSH PRIVILEGES;
+    SHOW GRANTS FOR 'guance_meta'@'%';
+    SQL
+    } | mysql "$@" --batch --binary-mode --default-character-set=utf8mb4
+  # END scripts/guancedb/init-mysql.sh
 ---
 apiVersion: v1
 kind: Service
@@ -114,10 +167,35 @@ spec:
         fsGroup: 999
         seccompProfile:
           type: RuntimeDefault
+      # 在首次写数据目录之前拒绝空密码、占位符和不匹配的元数据用户名。
+      initContainers:
+        - name: check-credentials
+          image: &mysqlImage pubrepo.guance.com/googleimages/mysql:8.0@sha256:8392d3e702af1017551254e7dca8932d0b8d25ab5703cb42a69eaf63af903827
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          command: ["/bin/bash", "-ec"]
+          args:
+            - |
+              test "$(cat /meta/metadataMySQLUsername)" = guance_meta
+              for file in /auth/MYSQL_ROOT_PASSWORD /auth/MYSQL_PASSWORD /meta/metadataMySQLPassword; do
+                case "$(cat "$file")" in
+                  ""|CHANGE_ME*) echo "请先设置 $file" >&2; exit 1 ;;
+                esac
+              done
+          volumeMounts:
+            - name: credentials
+              mountPath: /auth
+              readOnly: true
+            - name: metadata-credentials
+              mountPath: /meta
+              readOnly: true
       containers:
         - name: mysql
-          # 固定观测云 8.0.34 双架构镜像，升级前验证应用兼容性及备份恢复。
-          image: pubrepo.guance.com/googleimages/mysql:8.0@sha256:8392d3e702af1017551254e7dca8932d0b8d25ab5703cb42a69eaf63af903827
+          image: *mysqlImage
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
@@ -160,6 +238,9 @@ spec:
                   MYSQL_PWD="$(cat "$MYSQL_PASSWORD_FILE")" mysql --protocol=TCP \
                     --host=127.0.0.1 --connect-timeout=3 --ssl-mode=REQUIRED \
                     --user="$MYSQL_USER" --database="$MYSQL_DATABASE" -Nse 'SELECT 1'
+                  MYSQL_PWD="$(cat /run/secrets/guancedb/metadataMySQLPassword)" mysql --protocol=TCP \
+                    --host=127.0.0.1 --connect-timeout=3 --ssl-mode=REQUIRED \
+                    --user=guance_meta --database=guance_meta -Nse 'SELECT 1'
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 3
@@ -180,11 +261,34 @@ spec:
             - name: credentials
               mountPath: /run/secrets/mysql
               readOnly: true
+            - name: metadata-credentials
+              mountPath: /run/secrets/guancedb
+              readOnly: true
+            - name: config
+              mountPath: /docker-entrypoint-initdb.d/20-guancedb.sh
+              subPath: 20-guancedb.sh
+              readOnly: true
+            - name: config
+              mountPath: /opt/guancedb/init-mysql.sh
+              subPath: init-mysql.sh
+              readOnly: true
       volumes:
         # subPath 不会热更新。修改配置后在维护窗口重启 StatefulSet。
         - name: config
           configMap:
             name: mysql-config
+            items:
+              - key: mysqld.cnf
+                path: mysqld.cnf
+              - key: 20-guancedb.sh
+                path: 20-guancedb.sh
+                mode: 0555
+              - key: init-mysql.sh
+                path: init-mysql.sh
+        - name: metadata-credentials
+          secret:
+            secretName: guancedb-mysql-auth
+            defaultMode: 0440
         - name: credentials
           secret:
             secretName: mysql-auth

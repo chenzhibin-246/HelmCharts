@@ -1,6 +1,10 @@
 # HelmCharts
 此仓库主要是用来配置或改造helm chart包。
 
+## 用 YAML 初始化 GuanceDB 元数据库
+
+[MySQL](yaml/0_mysql-statefulset.yaml) 和 [PostgreSQL](yaml/2_postgresql-statefulset.yaml) 首次使用空卷时分别创建 `guance_meta` 和 `scopedb_meta`。已有实例可在线补齐，保留原账号、Secret 和 PVC。操作前请阅读[新装、存量补齐及 NFS 注意事项](scripts/guancedb/README.md)。
+
 ## 官方原包与定制源码同步
 
 [手动运行和检查报告](https://github.com/chenzhibin-246/HelmCharts/actions/workflows/sync-helm-charts.yml) · [上游与初始基准](config/chart-sources.yaml) · [查看待审核的 PR](https://github.com/chenzhibin-246/HelmCharts/pulls)

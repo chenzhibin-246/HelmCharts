@@ -19,9 +19,10 @@ SQL
 
   printf "CREATE USER IF NOT EXISTS 'guance_meta'@'%%' IDENTIFIED BY '%s';\n" "$password"
 
+  # At database scope an unescaped underscore also matches other databases.
   cat <<'SQL'
 GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX
-ON `guance_meta`.* TO 'guance_meta'@'%';
+ON `guance\_meta`.* TO 'guance_meta'@'%';
 
 FLUSH PRIVILEGES;
 SHOW GRANTS FOR 'guance_meta'@'%';
