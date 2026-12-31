@@ -77,6 +77,26 @@ class UpstreamTests(unittest.TestCase):
         self.assertEqual(meta["manifest"], "sha256:" + "1" * 64)
         self.assertEqual(upstream.fetch(src, meta, self.path), self.digest)
 
+    @patch("upstream._read")
+    def test_public_harbor_api_falls_back_to_oci_tags(self, read):
+        upstream._harbor.cache_clear()
+        self.addCleanup(upstream._harbor.cache_clear)
+        src = dict(type="oci", repository="oci://pubrepo.guance.com/guancedb", chart="guancedb")
+        manifest = {
+            "config": {"mediaType": "application/vnd.cncf.helm.config.v1+json"},
+            "layers": [],
+        }
+        raw = json.dumps(manifest).encode()
+        read.side_effect = [
+            RuntimeError("pubrepo.guance.com /api... HTTP 404"),
+            RuntimeError("pubrepo.jiagouyun.com /api... HTTP 404"),
+            json.dumps({"token": "anonymous"}).encode(),
+            json.dumps({"tags": ["1.3.0", "latest"]}).encode(),
+            raw,
+        ]
+        meta = upstream.versions(src)["1.3.0"]
+        self.assertEqual(meta["manifest"], "sha256:" + hashlib.sha256(raw).hexdigest())
+
     def test_redirect(self):
         req = Request("https://registry.example/x")
         req.add_unredirected_header("Authorization", "Bearer example")
